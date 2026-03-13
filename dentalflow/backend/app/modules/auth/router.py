@@ -1,0 +1,156 @@
+import asyncio
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.email import send_email_sync
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    create_password_reset_token,
+    decode_password_reset_token,
+)
+from app.core.deps import get_current_user_id, get_current_user_role
+from app.core.exceptions import UnauthorizedError
+from app.schemas.auth import (
+    LoginRequest,
+    RegisterClinicRequest,
+    ForgotPasswordRequest,
+    RefreshRequest,
+    ResetPasswordRequest,
+    UserResponse,
+)
+from app.schemas.common import Token
+from app.modules.auth.service import (
+    register_clinic,
+    authenticate_user,
+    get_user_by_id,
+    get_user_by_email,
+    update_user_password,
+)
+
+router = APIRouter()
+
+
+@router.post("/register", response_model=Token)
+async def register(
+    data: RegisterClinicRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    user, tenant = await register_clinic(db, data)
+    access_token = create_access_token(
+        subject=str(user.id),
+        tenant_id=tenant.id,
+        role=user.role.value,
+    )
+    refresh_token = create_refresh_token(str(user.id))
+    return Token(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_type="bearer",
+        expires_in=60 * 60,
+    )
+
+
+@router.post("/login", response_model=Token)
+async def login(
+    data: LoginRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await authenticate_user(db, data.email, data.password)
+    if not user:
+        raise UnauthorizedError("Invalid email or password")
+    access_token = create_access_token(
+        subject=str(user.id),
+        tenant_id=user.tenant_id,
+        role=user.role.value,
+    )
+    refresh_token = create_refresh_token(str(user.id))
+    return Token(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_type="bearer",
+        expires_in=60 * 60,
+    )
+
+
+@router.post("/refresh", response_model=Token)
+async def refresh(
+    body: RefreshRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    refresh_token = body.refresh_token
+    payload = decode_token(refresh_token)
+    if not payload or payload.get("type") != "refresh":
+        raise UnauthorizedError("Invalid refresh token")
+    user_id = payload.get("sub")
+    if not user_id:
+        raise UnauthorizedError("Invalid token")
+    user = await get_user_by_id(db, UUID(user_id))
+    if not user or not user.is_active:
+        raise UnauthorizedError("User not found or inactive")
+    access_token = create_access_token(
+        subject=str(user.id),
+        tenant_id=user.tenant_id,
+        role=user.role.value,
+    )
+    new_refresh = create_refresh_token(str(user.id))
+    return Token(
+        access_token=access_token,
+        refresh_token=new_refresh,
+        token_type="bearer",
+        expires_in=60 * 60,
+    )
+
+
+@router.post("/forgot-password")
+async def forgot_password(
+    data: ForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_user_by_email(db, data.email)
+    if user and user.is_active:
+        token = create_password_reset_token(str(user.id))
+        reset_url = f"{settings.frontend_url.rstrip('/')}/reset-password?token={token}"
+        body = f"Здравствуйте.\n\nДля сброса пароля перейдите по ссылке (действует 1 час):\n{reset_url}\n\nЕсли вы не запрашивали сброс, проигнорируйте это письмо."
+        await asyncio.to_thread(send_email_sync, user.email, "Сброс пароля — DentalFlow AI", body)
+    return {"message": "If the email exists, a reset link has been sent."}
+
+
+@router.post("/reset-password")
+async def reset_password(
+    data: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    payload = decode_password_reset_token(data.token)
+    if not payload:
+        raise UnauthorizedError("Invalid or expired reset token")
+    user_id = payload.get("sub")
+    if not user_id:
+        raise UnauthorizedError("Invalid token")
+    user = await update_user_password(db, UUID(user_id), data.new_password)
+    if not user:
+        raise UnauthorizedError("User not found")
+    return {"message": "Password has been reset. You can log in with your new password."}
+
+
+@router.get("/me", response_model=UserResponse)
+async def me(
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_user_by_id(db, UUID(user_id))
+    if not user:
+        raise UnauthorizedError("User not found")
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        role=user.role.value,
+        tenant_id=user.tenant_id,
+        branch_id=user.branch_id,
+        is_active=user.is_active,
+    )

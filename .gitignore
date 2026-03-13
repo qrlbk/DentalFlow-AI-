@@ -1,0 +1,38 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.eggs/
+
+# Node / Next
+node_modules/
+.next/
+out/
+build/
+.vercel
+*.tsbuildinfo
+next-env.d.ts
+
+# IDE
+.idea/
+.cursor/
+
+# OS
+.DS_Store
+*.log
+
+# Lock/temp
+~$*
+
+# Redis / Celery local
+dump.rdb
+celerybeat-schedule.db
+celerybeat-schedule

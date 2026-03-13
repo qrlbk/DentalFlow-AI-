@@ -1,0 +1,245 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.deps import require_tenant_access
+from app.core.audit import log as audit_log, get_client_ip
+from app.schemas.tenant import (
+    TenantResponse,
+    ClinicCreate,
+    ClinicResponse,
+    BranchCreate,
+    BranchResponse,
+    DoctorCreate,
+    DoctorResponse,
+    ServiceCreate,
+    ServiceResponse,
+    ServiceAvailabilityCreate,
+    ServiceAvailabilityResponse,
+    WorkingHoursCreate,
+    HolidayCreate,
+)
+from app.modules.tenant.service import (
+    get_tenant,
+    list_clinics,
+    create_clinic,
+    get_clinic,
+    list_branches,
+    create_branch,
+    get_branch,
+    list_doctors,
+    create_doctor,
+    get_doctor,
+    list_services,
+    create_service,
+    list_service_availability,
+    add_service_availability,
+    remove_service_availability,
+    create_working_hours,
+    create_holiday,
+)
+
+router = APIRouter()
+
+
+# Tenants (current tenant info)
+@router.get("/tenants/me", response_model=TenantResponse)
+async def get_current_tenant(
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    tenant = await get_tenant(db, UUID(tenant_id))
+    if not tenant:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Tenant not found")
+    return TenantResponse(
+        id=tenant.id,
+        name=tenant.name,
+        slug=tenant.slug,
+        plan=tenant.plan.value,
+        is_active=tenant.is_active,
+    )
+
+
+# Clinics
+@router.get("/clinics", response_model=list[ClinicResponse])
+async def list_clinics_route(
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    items = await list_clinics(db, UUID(tenant_id))
+    return [ClinicResponse.model_validate(c) for c in items]
+
+
+@router.post("/clinics", response_model=ClinicResponse, status_code=status.HTTP_201_CREATED)
+async def create_clinic_route(
+    data: ClinicCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    clinic = await create_clinic(db, UUID(tenant_id), data)
+    return ClinicResponse.model_validate(clinic)
+
+
+# Branches
+@router.get("/branches", response_model=list[BranchResponse])
+async def list_branches_route(
+    clinic_id: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    items = await list_branches(db, UUID(tenant_id), clinic_id)
+    return [BranchResponse.model_validate(b) for b in items]
+
+
+@router.post("/branches", response_model=BranchResponse, status_code=status.HTTP_201_CREATED)
+async def create_branch_route(
+    data: BranchCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    branch = await create_branch(db, UUID(tenant_id), data)
+    return BranchResponse.model_validate(branch)
+
+
+# Doctors
+@router.get("/doctors", response_model=list[DoctorResponse])
+async def list_doctors_route(
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    items = await list_doctors(db, UUID(tenant_id))
+    return [DoctorResponse.model_validate(d) for d in items]
+
+
+@router.post("/doctors", response_model=DoctorResponse, status_code=status.HTTP_201_CREATED)
+async def create_doctor_route(
+    data: DoctorCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    doctor = await create_doctor(db, UUID(tenant_id), data)
+    return DoctorResponse.model_validate(doctor)
+
+
+# Services
+@router.get("/services", response_model=list[ServiceResponse])
+async def list_services_route(
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    items = await list_services(db, UUID(tenant_id))
+    return [ServiceResponse.model_validate(s) for s in items]
+
+
+@router.post("/services", response_model=ServiceResponse, status_code=status.HTTP_201_CREATED)
+async def create_service_route(
+    data: ServiceCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    service = await create_service(db, UUID(tenant_id), data)
+    return ServiceResponse.model_validate(service)
+
+
+# Service availability (service–doctor–branch)
+@router.get(
+    "/service-availability",
+    response_model=list[ServiceAvailabilityResponse],
+)
+async def list_service_availability_route(
+    service_id: UUID | None = None,
+    doctor_id: UUID | None = None,
+    branch_id: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    items = await list_service_availability(
+        db, UUID(tenant_id), service_id, doctor_id, branch_id
+    )
+    return [ServiceAvailabilityResponse.model_validate(x) for x in items]
+
+
+@router.post(
+    "/service-availability",
+    response_model=ServiceAvailabilityResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_service_availability_route(
+    data: ServiceAvailabilityCreate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    user_id, tenant_id = user_id_and_tenant
+    link = await add_service_availability(db, UUID(tenant_id), data)
+    await audit_log(
+        db,
+        tenant_id=UUID(tenant_id),
+        user_id=UUID(user_id) if user_id else None,
+        action="service_availability_added",
+        entity_type="service_availability",
+        new_value={"service_id": str(data.service_id), "doctor_id": str(data.doctor_id), "branch_id": str(data.branch_id)},
+        ip_address=get_client_ip(request),
+    )
+    return ServiceAvailabilityResponse.model_validate(link)
+
+
+@router.delete("/service-availability/{service_id}/{doctor_id}/{branch_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_service_availability_route(
+    service_id: UUID,
+    doctor_id: UUID,
+    branch_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    user_id, tenant_id = user_id_and_tenant
+    removed = await remove_service_availability(db, UUID(tenant_id), service_id, doctor_id, branch_id)
+    if not removed:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Service availability link not found")
+    await audit_log(
+        db,
+        tenant_id=UUID(tenant_id),
+        user_id=UUID(user_id) if user_id else None,
+        action="service_availability_removed",
+        entity_type="service_availability",
+        old_value={"service_id": str(service_id), "doctor_id": str(doctor_id), "branch_id": str(branch_id)},
+        ip_address=get_client_ip(request),
+    )
+
+
+# Working hours & holidays
+@router.post("/working-hours", status_code=status.HTTP_201_CREATED)
+async def create_working_hours_route(
+    data: WorkingHoursCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    wh = await create_working_hours(db, UUID(tenant_id), data)
+    return {"id": str(wh.id)}
+
+
+@router.post("/holidays", status_code=status.HTTP_201_CREATED)
+async def create_holiday_route(
+    data: HolidayCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    h = await create_holiday(db, UUID(tenant_id), data)
+    return {"id": str(h.id)}
