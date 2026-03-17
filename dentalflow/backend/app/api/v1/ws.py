@@ -1,5 +1,6 @@
 import asyncio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from app.core.config import settings
 from app.core.security import decode_token, decode_widget_session_token
 from app.core.pubsub import (
     inbox_channel,
@@ -13,11 +14,13 @@ router = APIRouter()
 @router.websocket("/inbox")
 async def ws_inbox(
     websocket: WebSocket,
-    token: str = Query(..., alias="token"),
+    token: str | None = Query(None, alias="token"),
 ):
-    """WebSocket for operators: connect with JWT to receive real-time inbox updates."""
+    """WebSocket for operators: JWT from query (legacy) or from cookie."""
     await websocket.accept()
-    payload = decode_token(token)
+    if not token:
+        token = websocket.cookies.get(settings.auth_cookie_access_name)
+    payload = decode_token(token) if token else None
     if not payload or payload.get("type") != "access":
         await websocket.close(code=4001, reason="Invalid or expired token")
         return

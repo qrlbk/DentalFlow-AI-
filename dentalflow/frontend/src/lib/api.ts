@@ -1,10 +1,63 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
+// #region agent log
+function agentLog(runId: string, hypothesisId: string, location: string, message: string, data: Record<string, unknown>) {
+  try {
+    fetch("http://127.0.0.1:7686/ingest/51c6409b-6740-4708-a0e9-479bfbaef131", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Debug-Session-Id": "cfbe1e",
+      },
+      body: JSON.stringify({
+        sessionId: "cfbe1e",
+        runId,
+        hypothesisId,
+        location,
+        message,
+        data,
+        timestamp: Date.now(),
+      }),
+    }).catch(() => {});
+  } catch {
+    // ignore logging errors
+  }
+}
+// #endregion
+
+async function refreshAndRetry(path: string, init: RequestInit): Promise<Response> {
+  agentLog("pre-fix", "H1", "src/lib/api.ts:refreshAndRetry", "refresh call", {
+    apiBase: API_BASE,
+    path,
+  });
+  const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+    credentials: "include",
+  });
+  if (!refreshRes.ok) {
+    const { useAuthStore } = await import("@/stores/authStore");
+    useAuthStore.getState().logout();
+    const callbackUrl = typeof window !== "undefined" ? encodeURIComponent(window.location.pathname + window.location.search) : "";
+    if (typeof window !== "undefined") window.location.href = `/login?callbackUrl=${callbackUrl}`;
+    throw new Error("Session expired");
+  }
+  const retryHeaders = { ...(init.headers as Record<string, string>) };
+  delete retryHeaders.Authorization;
+  return fetch(`${API_BASE}${path}`, { ...init, headers: retryHeaders, credentials: "include" });
+}
+
 export async function api<T>(
   path: string,
-  options: RequestInit & { token?: string } = {}
+  options: RequestInit & { token?: string; _retried?: boolean } = {}
 ): Promise<T> {
-  const { token, ...init } = options;
+  const { token, _retried, ...init } = options;
+  agentLog("pre-fix", "H1", "src/lib/api.ts:api", "api call", {
+    apiBase: API_BASE,
+    path,
+    hasToken: !!token,
+  });
   const headers: HeadersInit = {
     "Content-Type": "application/json",
     ...(init.headers as Record<string, string>),
@@ -12,7 +65,14 @@ export async function api<T>(
   if (token) {
     (headers as Record<string, string>)["Authorization"] = `Bearer ${token}`;
   }
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  let res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
+  if (res.status === 401 && !_retried) {
+    res = await refreshAndRetry(path, { ...init, headers });
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error((err as { detail?: string }).detail || res.statusText);
@@ -21,8 +81,7 @@ export async function api<T>(
 }
 
 function withAuth(token: string | null) {
-  if (!token) throw new Error("Not authenticated");
-  return { token };
+  return token ? { token } : {};
 }
 
 export const authApi = {
@@ -35,6 +94,18 @@ export const authApi = {
     api<{ access_token: string; refresh_token: string }>("/auth/register", {
       method: "POST",
       body: JSON.stringify(data),
+    }),
+  refresh: () =>
+    api<{ access_token: string; refresh_token: string }>("/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({}),
+      _retried: true,
+    }),
+  logout: () =>
+    api<{ message: string }>("/auth/logout", {
+      method: "POST",
+      body: JSON.stringify({}),
+      _retried: true,
     }),
   me: (token: string) => api<{ id: string; email: string; role: string }>("/auth/me", { token }),
   forgotPassword: (email: string) =>
@@ -75,11 +146,12 @@ export interface ConversationStatusUpdate {
 }
 
 export const conversationsApi = {
-  list: (token: string, params?: { status?: string; channel?: string; client_id?: string; page?: number; size?: number }) => {
+  list: (token: string, params?: { status?: string; channel?: string; client_id?: string; branch_id?: string; page?: number; size?: number }) => {
     const sp = new URLSearchParams();
     if (params?.status) sp.set("status", params.status);
     if (params?.channel) sp.set("channel", params.channel);
     if (params?.client_id) sp.set("client_id", params.client_id);
+    if (params?.branch_id) sp.set("branch_id", params.branch_id);
     if (params?.page) sp.set("page", String(params.page));
     if (params?.size) sp.set("size", String(params.size ?? 20));
     return api<ConversationResponse[]>(`/conversations?${sp}`, withAuth(token));
@@ -243,6 +315,52 @@ export interface ServiceResponse {
   is_active: boolean;
 }
 
+export interface WorkingHoursResponse {
+  id: string;
+  doctor_id: string | null;
+  branch_id: string | null;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+}
+
+export interface WorkingHoursCreatePayload {
+  doctor_id?: string | null;
+  branch_id?: string | null;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+}
+
+// Booking scenarios
+export interface ScenarioStepResponse {
+  id: string;
+  scenario_id: string;
+  service_id: string;
+  step_order: number;
+}
+export interface ScenarioResponse {
+  id: string;
+  tenant_id: string;
+  name: string;
+  sort_order: number;
+  steps: ScenarioStepResponse[];
+}
+export interface ScenarioStepCreate {
+  service_id: string;
+  step_order: number;
+}
+export interface ScenarioCreatePayload {
+  name: string;
+  sort_order?: number;
+  steps: ScenarioStepCreate[];
+}
+export interface ScenarioUpdatePayload {
+  name?: string;
+  sort_order?: number;
+  steps?: ScenarioStepCreate[];
+}
+
 // Analytics
 export interface DashboardResponse {
   total_leads: number;
@@ -255,10 +373,11 @@ export interface DashboardResponse {
 }
 
 export const analyticsApi = {
-  dashboard: (token: string, params?: { from_date?: string; to_date?: string }) => {
+  dashboard: (token: string, params?: { from_date?: string; to_date?: string; branch_id?: string }) => {
     const sp = new URLSearchParams();
     if (params?.from_date) sp.set("from_date", params.from_date);
     if (params?.to_date) sp.set("to_date", params.to_date);
+    if (params?.branch_id) sp.set("branch_id", params.branch_id);
     return api<DashboardResponse>(`/analytics/dashboard?${sp}`, withAuth(token));
   },
 };
@@ -304,6 +423,29 @@ export const tenantApi = {
     }),
   removeServiceAvailability: (token: string, serviceId: string, doctorId: string, branchId: string) =>
     api(`/service-availability/${serviceId}/${doctorId}/${branchId}`, { method: "DELETE", ...withAuth(token) }),
+  workingHours: (token: string, params?: { doctor_id?: string; branch_id?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.doctor_id) sp.set("doctor_id", params.doctor_id);
+    if (params?.branch_id) sp.set("branch_id", params.branch_id);
+    const q = sp.toString() ? `?${sp}` : "";
+    return api<WorkingHoursResponse[]>(`/working-hours${q}`, withAuth(token));
+  },
+  createWorkingHours: (token: string, data: WorkingHoursCreatePayload) =>
+    api<{ id: string }>("/working-hours", {
+      method: "POST",
+      body: JSON.stringify(data),
+      ...withAuth(token),
+    }),
+  deleteWorkingHours: (token: string, id: string) =>
+    api(`/working-hours/${id}`, { method: "DELETE", ...withAuth(token) }),
+  scenarios: (token: string) =>
+    api<ScenarioResponse[]>("/scenarios", withAuth(token)),
+  createScenario: (token: string, data: ScenarioCreatePayload) =>
+    api<ScenarioResponse>("/scenarios", { method: "POST", body: JSON.stringify(data), ...withAuth(token) }),
+  updateScenario: (token: string, scenarioId: string, data: ScenarioUpdatePayload) =>
+    api<ScenarioResponse>(`/scenarios/${scenarioId}`, { method: "PATCH", body: JSON.stringify(data), ...withAuth(token) }),
+  deleteScenario: (token: string, scenarioId: string) =>
+    api(`/scenarios/${scenarioId}`, { method: "DELETE", ...withAuth(token) }),
 };
 
 // AI (test chat, classify, etc.)

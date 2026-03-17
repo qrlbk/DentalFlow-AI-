@@ -39,5 +39,6 @@ class Reminder(Base):
         nullable=False,
     )
     channel: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    retry_count: Mapped[int] = mapped_column(default=0, nullable=False)
 
     __table_args__ = (Index("ix_reminders_tenant_id", "tenant_id"),)

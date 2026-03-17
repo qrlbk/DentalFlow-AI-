@@ -22,6 +22,11 @@ class ClientUpdate(BaseModel):
     notes: str | None = None
 
 
+class ClientMergeRequest(BaseModel):
+    duplicate_client_id: UUID
+    confirmed: bool = False  # Must be True to perform merge (manual confirm only)
+
+
 class ClientResponse(BaseModel):
     id: UUID
     tenant_id: UUID

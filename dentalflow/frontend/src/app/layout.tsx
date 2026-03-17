@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { QueryProvider } from "./providers/QueryProvider";
+import { Toaster } from "sonner";
 
 export const metadata: Metadata = {
   title: "DentalFlow AI — Управление клиникой",
@@ -16,6 +17,7 @@ export default function RootLayout({
     <html lang="ru">
       <body className="antialiased min-h-screen bg-background text-foreground">
         <QueryProvider>{children}</QueryProvider>
+        <Toaster richColors position="top-right" />
       </body>
     </html>
   );

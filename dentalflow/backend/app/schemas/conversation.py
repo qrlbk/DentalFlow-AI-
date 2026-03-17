@@ -40,3 +40,4 @@ class ConversationResponse(BaseModel):
 class ConversationStatusUpdate(BaseModel):
     status: str
     assigned_user_id: UUID | None = None
+    lost_lead_reason: str | None = None  # Required when status=lost (e.g. no_reply, no_slots_fit)

@@ -11,6 +11,7 @@ from .analytics import AnalyticsEvent
 from .integration import Integration
 from .audit import AuditLog
 from .knowledge_base import KnowledgeBaseItem
+from .booking_session import BookingSession, BookingSessionSlot
 
 __all__ = [
     "Base",
@@ -40,4 +41,6 @@ __all__ = [
     "Integration",
     "AuditLog",
     "KnowledgeBaseItem",
+    "BookingSession",
+    "BookingSessionSlot",
 ]

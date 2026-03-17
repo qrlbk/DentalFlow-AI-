@@ -22,6 +22,7 @@ from .conversation import (
 )
 from .scheduling import (
     AppointmentCreate,
+    AppointmentReschedule,
     AppointmentUpdate,
     AppointmentResponse,
     SlotResponse,
@@ -61,6 +62,7 @@ __all__ = [
     "MessageResponse",
     "ConversationStatusUpdate",
     "AppointmentCreate",
+    "AppointmentReschedule",
     "AppointmentUpdate",
     "AppointmentResponse",
     "SlotResponse",

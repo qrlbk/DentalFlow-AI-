@@ -1,48 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Link from "next/link";
-import { useAuthStore } from "@/stores/authStore";
-import { analyticsApi } from "@/lib/api";
+import { useState } from "react";
+import { useDashboard } from "@/hooks/useDashboard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function DashboardPage() {
-  const token = useAuthStore((s) => s.accessToken);
-  const [data, setData] = useState<{
-    total_leads: number;
-    total_appointments: number;
-    lead_to_appointment_conversion: number;
-    appointment_confirmation_rate: number;
-    no_show_rate: number;
-    avg_first_response_time_seconds: number | null;
-    lost_lead_rate: number;
-  } | null>(null);
-  const [loading, setLoading] = useState(true);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-
-  useEffect(() => {
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    const to = toDate ? `${toDate}T23:59:59` : undefined;
-    const from = fromDate ? `${fromDate}T00:00:00` : undefined;
-    analyticsApi
-      .dashboard(token, { from_date: from, to_date: to })
-      .then(setData)
-      .catch(() => setData(null))
-      .finally(() => setLoading(false));
-  }, [token, fromDate, toDate]);
-
-  if (!token) {
-    return (
-      <div className="p-6">
-        <p className="text-muted-foreground">Войдите в аккаунт.</p>
-        <Link href="/login" className="text-primary underline mt-2 inline-block">Войти</Link>
-      </div>
-    );
-  }
+  const from = fromDate ? `${fromDate}T00:00:00` : undefined;
+  const to = toDate ? `${toDate}T23:59:59` : undefined;
+  const { data, isLoading: loading } = useDashboard({ from_date: from, to_date: to });
 
   return (
     <div className="space-y-6">

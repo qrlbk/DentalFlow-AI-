@@ -2,14 +2,15 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.security import create_widget_session_token, decode_widget_session_token
 from app.models.client import Client
 from app.models.conversation import Conversation, Message
-from app.models.enums import ConversationStatus, MessageSenderType
+from app.models.booking_session import BookingSession
+from app.models.enums import ConversationStatus, MessageSenderType, BookingOfferedBy
 from app.models.tenant import Tenant, Clinic
 from app.core.pubsub import publish, inbox_channel
 from app.modules.analytics.service import emit_event
@@ -20,10 +21,26 @@ from app.modules.conversation.service import (
     create_message,
     get_conversation_by_client_channel,
 )
-from app.modules.tenant.service import get_tenant_by_slug, list_branches, list_doctors, list_services, list_service_availability
-from app.modules.ai.service import classify_message, record_ai_run
+from app.modules.tenant.service import (
+    get_tenant_by_slug,
+    list_branches,
+    list_doctors,
+    list_services,
+    list_service_availability,
+    get_required_previous_services_for_service,
+    get_first_scenario_containing_service,
+    client_has_service_completed_or_scheduled,
+)
+from app.modules.ai.service import classify_message, widget_agent_reply, record_ai_run
+from app.modules.ai.guardrails import apply_guardrails
 from app.core.exceptions import ConflictError
 from app.modules.scheduling.service import create_appointment, get_available_slots
+from app.modules.booking_session.service import (
+    create_booking_session,
+    get_active_booking_session,
+    get_slot_by_rank,
+    mark_session_appointment_created,
+)
 from app.modules.ai.context import build_ai_context
 from app.core.audit import log as audit_log
 from app.schemas.conversation import MessageCreate
@@ -35,6 +52,7 @@ DEFAULT_WELCOME = "Здравствуйте! Чем могу помочь?"
 
 def _parse_slot_confirmation(text: str, max_index: int) -> int | None:
     """Return 0-based slot index if user confirmed, else None. max_index is number of slots (1-based count)."""
+    import re
     t = (text or "").strip().lower()
     if not t:
         return None
@@ -52,6 +70,12 @@ def _parse_slot_confirmation(text: str, max_index: int) -> int | None:
         idx = int(t)
         if 1 <= idx <= max_index:
             return idx - 1
+    # "5) 23.03.2026 11:00" or "5. 09:00" — leading number
+    match = re.match(r"^(\d+)[)\s.\-]", t) or re.match(r"^(\d+)\s", t) or re.match(r"^(\d+)$", t)
+    if match:
+        idx = int(match.group(1))
+        if 1 <= idx <= max_index:
+            return idx - 1
     return None
 
 
@@ -60,8 +84,12 @@ async def _offer_slots_and_save_context(
     conv: Conversation,
     tenant_id: uuid.UUID,
     client_id: uuid.UUID,
+    source_message_id: uuid.UUID | None = None,
 ) -> tuple[str | None, list]:
-    """Get first valid combo from service_availability, fetch up to 5 slots, save to conv.booking_context. Returns (reply_text, slots)."""
+    """Get first valid combo from service_availability, respecting booking scenarios.
+    Creates a BookingSession (slots_offered) with slots; does not use conv.booking_context.
+    Returns (reply_text, slots).
+    """
     availability = await list_service_availability(db, tenant_id)
     if not availability:
         return "К сожалению, запись пока недоступна. Оставьте контакт — мы перезвоним.", []
@@ -69,6 +97,29 @@ async def _offer_slots_and_save_context(
     service_id = first.service_id
     doctor_id = first.doctor_id
     branch_id = first.branch_id
+    prefix_message: str | None = None
+
+    required_previous = await get_required_previous_services_for_service(db, tenant_id, service_id)
+    first_missing_service_id: uuid.UUID | None = None
+    if required_previous:
+        for prev_sid, _ in required_previous:
+            has = await client_has_service_completed_or_scheduled(db, tenant_id, client_id, prev_sid)
+            if not has:
+                first_missing_service_id = prev_sid
+                break
+    if first_missing_service_id is not None:
+        combo_for_missing = next(
+            (a for a in availability if a.service_id == first_missing_service_id),
+            None,
+        )
+        if combo_for_missing:
+            service_id = combo_for_missing.service_id
+            doctor_id = combo_for_missing.doctor_id
+            branch_id = combo_for_missing.branch_id
+            services = await list_services(db, tenant_id)
+            service_name = next((s.name for s in services if s.id == first_missing_service_id), "консультация")
+            prefix_message = f"Сначала нужна {service_name}. "
+
     from_dt = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     to_dt = from_dt + timedelta(days=7)
     slots = await get_available_slots(
@@ -83,17 +134,18 @@ async def _offer_slots_and_save_context(
     slots = slots[:5]
     if not slots:
         return "К сожалению, свободных слотов на ближайшие дни нет. Оставьте контакт — мы перезвоним и подберём время.", []
-    slot_dicts = [
-        {"start_at": s.start_at.isoformat(), "doctor_id": str(s.doctor_id), "branch_id": str(s.branch_id)}
-        for s in slots
-    ]
-    conv.booking_context = {
-        "state": "slots_offered",
-        "slots": slot_dicts,
-        "service_id": str(service_id),
-        "doctor_id": str(doctor_id),
-        "branch_id": str(branch_id),
-    }
+    scenario_id = await get_first_scenario_containing_service(db, tenant_id, service_id)
+    await create_booking_session(
+        db,
+        tenant_id=tenant_id,
+        conversation_id=conv.id,
+        client_id=client_id,
+        service_id=service_id,
+        slots=slots,
+        source_message_id=source_message_id,
+        scenario_id=scenario_id,
+        offered_by=BookingOfferedBy.AI,
+    )
     await db.flush()
     await emit_event(db, tenant_id, "booking_slots_offered", "conversation", conv.id, {"slots_count": len(slots)})
     await audit_log(
@@ -106,52 +158,62 @@ async def _offer_slots_and_save_context(
         new_value={"slots_count": len(slots), "service_id": str(service_id), "doctor_id": str(doctor_id), "branch_id": str(branch_id)},
         ip_address=None,
     )
-    lines = ["Могу предложить слоты:"]
+    lines = [prefix_message] if prefix_message else []
+    lines.append("Могу предложить слоты:")
     for i, s in enumerate(slots, 1):
         lines.append(f"{i}) {s.start_at.strftime('%d.%m.%Y %H:%M')}")
     lines.append("Подтвердите номер (1–" + str(len(slots)) + ") или напишите «подтверждаю» для первого.")
     return "\n".join(lines), slots
 
 
-async def _create_appointment_from_confirmed_slot(
+async def _create_appointment_from_booking_session(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     client_id: uuid.UUID,
     idempotency_key: str,
-    slot_index: int,
-    booking_context: dict,
+    session: BookingSession,
+    slot_rank: int,
 ) -> bool:
-    """Create one appointment from booking_context slots[slot_index]. Returns True if created."""
-    slots = booking_context.get("slots") or []
-    if slot_index < 0 or slot_index >= len(slots):
+    """Create one appointment from BookingSession slot at given 0-based rank. Returns True if created."""
+    slot = get_slot_by_rank(session, slot_rank)
+    if not slot:
         return False
-    s = slots[slot_index]
-    start_at = datetime.fromisoformat(s["start_at"].replace("Z", "+00:00")) if isinstance(s["start_at"], str) else s["start_at"]
+    start_at = slot.start_at
     if start_at.tzinfo:
         start_at = start_at.replace(tzinfo=None)
-    service_id = uuid.UUID(booking_context["service_id"])
-    doctor_id = uuid.UUID(s.get("doctor_id") or booking_context["doctor_id"])
-    branch_id = uuid.UUID(s.get("branch_id") or booking_context["branch_id"])
     try:
         data = AppointmentCreate(
             client_id=client_id,
-            doctor_id=doctor_id,
-            branch_id=branch_id,
-            service_id=service_id,
+            doctor_id=slot.doctor_id,
+            branch_id=slot.branch_id,
+            service_id=slot.service_id,
             start_at=start_at,
+            scenario_id=session.scenario_id,
             idempotency_key=idempotency_key,
             source="web_widget",
         )
         await create_appointment(db, tenant_id, user_id=None, data=data)
+        await mark_session_appointment_created(db, session)
         return True
     except (ConflictError, Exception):
         return False
 
 
-async def widget_init(db: AsyncSession, tenant_slug: str) -> dict:
+def _set_rls_tenant_sql(tenant_id: uuid.UUID) -> str:
+    """SET LOCAL does not accept bound parameters in PostgreSQL; use literal."""
+    tid_str = str(tenant_id)
+    return f"SET LOCAL app.current_tenant_id = '{tid_str}'"
+
+
+async def _set_rls_tenant(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    await db.execute(text(_set_rls_tenant_sql(tenant_id)))
+
+
+async def widget_init(db: AsyncSession, tenant_slug: str, session_token: str | None = None) -> dict:
     tenant = await get_tenant_by_slug(db, tenant_slug)
     if not tenant:
         return None
+    await _set_rls_tenant(db, tenant.id)
     clinic_name = tenant.name
     welcome_message = DEFAULT_WELCOME
     clinics = await _get_first_clinic(db, tenant.id)
@@ -159,14 +221,34 @@ async def widget_init(db: AsyncSession, tenant_slug: str) -> dict:
         clinic_name = clinics.name
     if tenant.settings and isinstance(tenant.settings, dict):
         welcome_message = tenant.settings.get("widget_welcome_message") or welcome_message
+
+    # Reuse existing session if valid token provided and tenant matches
+    if session_token:
+        parsed = _parse_session_token(session_token)
+        if parsed:
+            client_id, token_tenant_id = parsed
+            if token_tenant_id == tenant.id:
+                r = await db.execute(
+                    select(Client).where(
+                        Client.id == client_id,
+                        Client.tenant_id == tenant.id,
+                    )
+                )
+                if r.scalar_one_or_none():
+                    return {
+                        "session_token": session_token,
+                        "clinic_name": clinic_name,
+                        "welcome_message": welcome_message,
+                    }
+    # New visitor or invalid/expired token: create anonymous client and emit lead
     client = await _get_or_create_anonymous_client(db, tenant.id)
     await emit_event(db, tenant.id, "lead_created", "client", client.id, {"channel": WIDGET_CHANNEL})
-    session_token = create_widget_session_token(
+    new_session_token = create_widget_session_token(
         client_id=str(client.id),
         tenant_id=str(tenant.id),
     )
     return {
-        "session_token": session_token,
+        "session_token": new_session_token,
         "clinic_name": clinic_name,
         "welcome_message": welcome_message,
     }
@@ -208,6 +290,7 @@ async def widget_get_messages(db: AsyncSession, session_token: str) -> list[dict
     if not parsed:
         return None
     client_id, tenant_id = parsed
+    await _set_rls_tenant(db, tenant_id)
     conv = await get_conversation_by_client_channel(db, tenant_id, client_id, WIDGET_CHANNEL)
     if not conv:
         return []
@@ -228,6 +311,7 @@ async def widget_get_status(db: AsyncSession, session_token: str) -> dict | None
     if not parsed:
         return None
     client_id, tenant_id = parsed
+    await _set_rls_tenant(db, tenant_id)
     conv = await get_conversation_by_client_channel(db, tenant_id, client_id, WIDGET_CHANNEL)
     if not conv:
         return {"status": "ai", "typing": False}
@@ -247,6 +331,7 @@ async def widget_send_message(
     if not parsed:
         return None
     client_id, tenant_id = parsed
+    await _set_rls_tenant(db, tenant_id)
     conv = await get_conversation_by_client_channel(db, tenant_id, client_id, WIDGET_CHANNEL)
     if not conv:
         conv = await create_conversation(db, tenant_id, client_id, WIDGET_CHANNEL)
@@ -271,6 +356,7 @@ async def widget_send_message(
     tenant_context = await build_ai_context(db, tenant_id, include_catalog=True, include_kb=True, kb_limit=10)
     t0 = time.perf_counter()
     classification = await classify_message(text, tenant_context=tenant_context or None)
+    classification = apply_guardrails(classification)
     latency_ms = int((time.perf_counter() - t0) * 1000)
     await record_ai_run(
         db,
@@ -289,15 +375,28 @@ async def widget_send_message(
         status = "escalated"
         await emit_event(db, tenant_id, "conversation_escalated", "conversation", conv.id, None)
     else:
-        bc = conv.booking_context or {}
-        if bc.get("state") == "slots_offered" and bc.get("slots"):
-            slot_index = _parse_slot_confirmation(text, len(bc["slots"]))
+        r = await db.execute(
+            select(Message)
+            .where(Message.conversation_id == conv.id)
+            .order_by(Message.created_at.asc())
+        )
+        all_msgs = list(r.scalars().all())
+        last_n = all_msgs[-24:] if len(all_msgs) > 24 else all_msgs
+        chat_messages = [
+            {"role": "user" if m.sender_type == MessageSenderType.CLIENT else "assistant", "content": m.text or ""}
+            for m in last_n
+        ]
+        turn_instruction: str | None = None
+        active_session = await get_active_booking_session(db, conv.id, tenant_id)
+        if active_session and active_session.slots:
+            slot_index = _parse_slot_confirmation(text, len(active_session.slots))
             if slot_index is not None:
                 idempotency_key = f"widget:{conv.id}:{client_msg.id}"
-                created = await _create_appointment_from_confirmed_slot(
-                    db, tenant_id, client_id, idempotency_key, slot_index, bc
+                created = await _create_appointment_from_booking_session(
+                    db, tenant_id, client_id, idempotency_key, active_session, slot_index
                 )
-                conv.booking_context = None
+                if created:
+                    conv.status = ConversationStatus.SCHEDULED
                 await db.flush()
                 await emit_event(db, tenant_id, "booking_confirmed", "conversation", conv.id, {"created": created, "slot_index": slot_index})
                 await audit_log(
@@ -310,16 +409,29 @@ async def widget_send_message(
                     new_value={"created": created, "slot_index": slot_index, "client_id": str(client_id)},
                     ip_address=None,
                 )
-                ai_response = "Запись создана. Ожидайте подтверждения по телефону или в чате." if created else "К сожалению, этот слот уже занят. Выберите другой номер из списка выше."
+                turn_instruction = "Клиент только что подтвердил слот. Запись успешно создана. Напиши короткое дружелюбное подтверждение на его языке." if created else "Клиент выбрал слот, но он уже занят. Вежливо попроси выбрать другой номер из списка выше."
             else:
-                ai_response = "Напишите номер слота (1–" + str(len(bc["slots"])) + ") или «подтверждаю» для первого."
-        elif classification.intent == "book_appointment" and classification.confidence >= 0.7:
-            reply_text, _ = await _offer_slots_and_save_context(db, conv, tenant_id, client_id)
-            ai_response = reply_text
+                turn_instruction = f"Клиент должен выбрать слот по номеру (1–{len(active_session.slots)}) или написать «подтверждаю» для первого. Напомни ему одним коротким сообщением."
+        elif classification.intent == "booking_request" and classification.confidence >= 0.7:
+            reply_text, slots = await _offer_slots_and_save_context(db, conv, tenant_id, client_id, source_message_id=client_msg.id)
+            if slots:
+                slots_desc = " ".join(
+                    f"{i}) {s.start_at.strftime('%d.%m.%Y %H:%M')}" for i, s in enumerate(slots, 1)
+                )
+                turn_instruction = f"Предложи клиенту эти слоты и попроси подтвердить номер (1–{len(slots)}) или «подтверждаю» для первого. Слоты: {slots_desc}."
+            else:
+                turn_instruction = reply_text or "Ответь клиенту по контексту (запись пока недоступна или нужна другая помощь)."
         elif classification.suggested_response and classification.confidence >= 0.7:
-            ai_response = classification.suggested_response
+            turn_instruction = f"Продолжи диалог естественно. Уместный ответ в духе: «{classification.suggested_response[:200]}». Можешь перефразировать своими словами."
         else:
-            ai_response = None
+            turn_instruction = "Продолжи диалог естественно: ответь на сообщение клиента, помоги с записью или информацией о клинике."
+        ai_response = await widget_agent_reply(
+            chat_messages,
+            turn_instruction=turn_instruction,
+            tenant_knowledge=tenant_context,
+        )
+        if not ai_response:
+            ai_response = "Уточните, пожалуйста, ваш вопрос — и я постараюсь помочь с записью или информацией о клинике."
         if ai_response is not None:
             await emit_event(db, tenant_id, "ai_reply_sent", "conversation", conv.id, None)
             ai_msg = await create_message(

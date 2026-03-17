@@ -1,77 +1,41 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useState } from "react";
 import Link from "next/link";
-import { useAuthStore } from "@/stores/authStore";
-import {
-  clientsApi,
-  conversationsApi,
-  appointmentsApi,
-  tenantApi,
-  type ClientResponse,
-  type ConversationResponse,
-  type AppointmentResponse,
-} from "@/lib/api";
+import { useClients } from "@/hooks/useClients";
+import { useDebounce } from "@/hooks/useDebounce";
+import { useConversations } from "@/hooks/useConversations";
+import { useAppointments } from "@/hooks/useAppointments";
+import { useDoctors, useBranches } from "@/hooks/useTenantData";
+import type { ClientResponse } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 
+const pageSize = 20;
+
 export default function ClientsPage() {
-  const token = useAuthStore((s) => s.accessToken);
-  const [clients, setClients] = useState<ClientResponse[]>([]);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [loading, setLoading] = useState(true);
+  const debouncedSearch = useDebounce(search, 300);
   const [selectedClient, setSelectedClient] = useState<ClientResponse | null>(null);
-  const [clientConversations, setClientConversations] = useState<ConversationResponse[]>([]);
-  const [clientAppointments, setClientAppointments] = useState<AppointmentResponse[]>([]);
-  const [doctors, setDoctors] = useState<{ id: string; full_name: string }[]>([]);
-  const [branches, setBranches] = useState<{ id: string; name: string }[]>([]);
 
-  const pageSize = 20;
-
-  const loadClients = useCallback(async () => {
-    if (!token) return;
-    setLoading(true);
-    try {
-      const res = await clientsApi.list(token, { search: search || undefined, page, size: pageSize });
-      setClients(res.items);
-      setTotal(res.total);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  }, [token, search, page]);
-
-  useEffect(() => {
-    loadClients();
-  }, [loadClients]);
-
-  useEffect(() => {
-    if (!token) return;
-    tenantApi.doctors(token).then((d) => setDoctors(d)).catch(() => {});
-    tenantApi.branches(token).then((b) => setBranches(b)).catch(() => {});
-  }, [token]);
-
-  useEffect(() => {
-    if (!token || !selectedClient) {
-      setClientConversations([]);
-      setClientAppointments([]);
-      return;
-    }
-    conversationsApi.list(token, { client_id: selectedClient.id, size: 50 }).then(setClientConversations).catch(() => []);
-    appointmentsApi.list(token, { client_id: selectedClient.id, size: 50 }).then(setClientAppointments).catch(() => []);
-  }, [token, selectedClient?.id]);
-
-  if (!token) {
-    return (
-      <div className="p-6">
-        <p className="text-muted-foreground">Войдите в аккаунт.</p>
-        <Link href="/login" className="text-primary underline mt-2 inline-block">Войти</Link>
-      </div>
-    );
-  }
+  const { data: clientsData, isLoading: loading } = useClients({
+    search: debouncedSearch || undefined,
+    page,
+    size: pageSize,
+  });
+  const clients = clientsData?.items ?? [];
+  const total = clientsData?.total ?? 0;
+  const { data: doctors = [] } = useDoctors();
+  const { data: branches = [] } = useBranches();
+  const { data: clientConversations = [] } = useConversations(
+    { client_id: selectedClient?.id, size: 50 },
+    { enabled: !!selectedClient }
+  );
+  const { data: clientAppointments = [] } = useAppointments(
+    { client_id: selectedClient?.id, size: 50 },
+    { enabled: !!selectedClient }
+  );
 
   const totalPages = Math.ceil(total / pageSize) || 1;
 
@@ -86,11 +50,12 @@ export default function ClientsPage() {
         <CardContent>
           <div className="flex gap-4 mb-4">
             <input
-              type="text"
+              type="search"
               placeholder="Поиск по имени, телефону, email..."
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
               className="flex-1 rounded border border-input px-3 py-2 text-sm"
+              aria-label="Поиск клиентов"
             />
           </div>
           {loading ? (

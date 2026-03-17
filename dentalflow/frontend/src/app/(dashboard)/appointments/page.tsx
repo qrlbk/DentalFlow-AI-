@@ -1,82 +1,92 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
-import { useAuthStore } from "@/stores/authStore";
 import {
-  appointmentsApi,
-  clientsApi,
-  tenantApi,
-  type AppointmentResponse,
-  type SlotResponse,
-  type ClientResponse,
-  type BranchResponse,
-  type DoctorResponse,
-  type ServiceResponse,
-} from "@/lib/api";
-type ServiceAvailabilityItem = { service_id: string; doctor_id: string; branch_id: string };
+  useAppointments,
+  useSlots,
+  useCreateAppointmentMutation,
+  useCancelAppointmentMutation,
+} from "@/hooks/useAppointments";
+import { useClients } from "@/hooks/useClients";
+import { useBranches, useDoctors, useServices, useServiceAvailability } from "@/hooks/useTenantData";
+import type { SlotResponse } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function AppointmentsPage() {
-  const token = useAuthStore((s) => s.accessToken);
-  const [appointments, setAppointments] = useState<AppointmentResponse[]>([]);
-  const [loading, setLoading] = useState(true);
   const [filterDoctor, setFilterDoctor] = useState("");
   const [filterBranch, setFilterBranch] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [filterFrom, setFilterFrom] = useState("");
   const [filterTo, setFilterTo] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
-  const [clients, setClients] = useState<ClientResponse[]>([]);
-  const [branches, setBranches] = useState<BranchResponse[]>([]);
-  const [doctors, setDoctors] = useState<DoctorResponse[]>([]);
-  const [services, setServices] = useState<ServiceResponse[]>([]);
   const [newClientId, setNewClientId] = useState("");
   const [newDoctorId, setNewDoctorId] = useState("");
   const [newBranchId, setNewBranchId] = useState("");
   const [newServiceId, setNewServiceId] = useState("");
-  const [slots, setSlots] = useState<SlotResponse[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<SlotResponse | null>(null);
   const [slotFromDate, setSlotFromDate] = useState("");
-  const [serviceAvailability, setServiceAvailability] = useState<ServiceAvailabilityItem[]>([]);
-  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadAppointments = useCallback(async () => {
-    if (!token) return;
-    try {
-      const list = await appointmentsApi.list(token, {
-        doctor_id: filterDoctor || undefined,
-        branch_id: filterBranch || undefined,
-        status: filterStatus || undefined,
-        from_date: filterFrom || undefined,
-        to_date: filterTo || undefined,
-        size: 100,
-      });
-      setAppointments(list);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Ошибка загрузки");
-    } finally {
-      setLoading(false);
-    }
-  }, [token, filterDoctor, filterBranch, filterStatus, filterFrom, filterTo]);
-
-  useEffect(() => {
-    loadAppointments();
-  }, [loadAppointments]);
-
-  useEffect(() => {
-    if (!token) return;
-    tenantApi.branches(token).then(setBranches).catch(() => {});
-    tenantApi.doctors(token).then(setDoctors).catch(() => {});
-    tenantApi.services(token).then(setServices).catch(() => {});
-    tenantApi.serviceAvailability(token).then(setServiceAvailability).catch(() => []);
-  }, [token]);
+  const { data: appointments = [], isLoading: loading, refetch: refetchAppointments } = useAppointments({
+    doctor_id: filterDoctor || undefined,
+    branch_id: filterBranch || undefined,
+    status: filterStatus || undefined,
+    from_date: filterFrom || undefined,
+    to_date: filterTo || undefined,
+    size: 100,
+  });
+  const { data: clientsData } = useClients({ size: 500 });
+  const clients = clientsData?.items ?? [];
+  const { data: branches = [] } = useBranches();
+  const { data: doctors = [] } = useDoctors();
+  const { data: services = [] } = useServices();
+  const { data: serviceAvailability = [] } = useServiceAvailability();
+  const slotFrom = slotFromDate ? `${slotFromDate}T00:00:00` : undefined;
+  const slotTo = slotFromDate ? `${slotFromDate}T23:59:59` : undefined;
+  const { data: slots = [] } = useSlots({
+    doctor_id: newDoctorId || undefined,
+    branch_id: newBranchId || undefined,
+    service_id: newServiceId || undefined,
+    from_date: slotFrom,
+    to_date: slotTo,
+  });
+  const createMutation = useCreateAppointmentMutation();
+  const cancelMutation = useCancelAppointmentMutation();
+  const modalRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setSelectedSlot(null);
   }, [newDoctorId, newBranchId, newServiceId]);
+
+  useEffect(() => {
+    if (!modalOpen || !modalRef.current) return;
+    const el = modalRef.current;
+    const focusable = el.querySelectorAll<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    );
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    first?.focus();
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Tab") return;
+      if (e.shiftKey) {
+        if (document.activeElement === first) {
+          e.preventDefault();
+          last?.focus();
+        }
+      } else {
+        if (document.activeElement === last) {
+          e.preventDefault();
+          first?.focus();
+        }
+      }
+    }
+    el.addEventListener("keydown", onKeyDown);
+    return () => el.removeEventListener("keydown", onKeyDown);
+  }, [modalOpen]);
 
   const availableServiceIds = newDoctorId && newBranchId
     ? new Set(serviceAvailability.filter((a) => a.doctor_id === newDoctorId && a.branch_id === newBranchId).map((a) => a.service_id))
@@ -89,77 +99,49 @@ export default function AppointmentsPage() {
     setModalOpen(true);
     setError(null);
     setSelectedSlot(null);
-    setSlots([]);
-    if (token) {
-      clientsApi.list(token, { size: 200 }).then((r) => setClients(r.items)).catch(() => {});
-    }
-  }, [token]);
+  }, []);
 
-  const loadSlots = useCallback(() => {
-    if (!token || !newDoctorId || !newBranchId || !newServiceId) return;
-    const from = slotFromDate ? `${slotFromDate}T00:00:00` : undefined;
-    const to = slotFromDate
-      ? new Date(new Date(slotFromDate).getTime() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10) + "T23:59:59"
-      : undefined;
-    appointmentsApi
-      .slots(token, { doctor_id: newDoctorId, branch_id: newBranchId, service_id: newServiceId, from_date: from, to_date: to })
-      .then(setSlots)
-      .catch(() => setSlots([]));
-  }, [token, newDoctorId, newBranchId, newServiceId, slotFromDate]);
-
-  useEffect(() => {
-    loadSlots();
-  }, [loadSlots]);
+  const closeModal = useCallback(() => {
+    setModalOpen(false);
+    triggerRef.current?.focus();
+  }, []);
 
   const handleCreate = async () => {
-    if (!token || !selectedSlot || !newClientId || !newDoctorId || !newBranchId || !newServiceId) {
+    if (!selectedSlot || !newClientId || !newDoctorId || !newBranchId || !newServiceId) {
       setError("Укажите клиента, врача, филиал, услугу и выберите слот.");
       return;
     }
-    setCreating(true);
     setError(null);
     try {
-      await appointmentsApi.create(token, {
+      await createMutation.mutateAsync({
         client_id: newClientId,
         doctor_id: newDoctorId,
         branch_id: newBranchId,
         service_id: newServiceId,
         start_at: selectedSlot.start_at,
       });
-      setModalOpen(false);
-      loadAppointments();
+      closeModal();
+      refetchAppointments();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Ошибка создания");
-    } finally {
-      setCreating(false);
     }
   };
 
   const handleCancel = async (id: string) => {
-    if (!token) return;
     if (!confirm("Отменить эту запись?")) return;
     try {
-      await appointmentsApi.cancel(token, id);
-      loadAppointments();
+      await cancelMutation.mutateAsync(id);
+      refetchAppointments();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Ошибка отмены");
     }
   };
 
-  if (!token) {
-    return (
-      <div className="p-6">
-        <p className="text-muted-foreground">Войдите в аккаунт.</p>
-        <Link href="/login" className="text-primary underline mt-2 inline-block">Войти</Link>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Записи</h1>
-        <Button onClick={openModal}>Новая запись</Button>
+        <Button ref={triggerRef} onClick={openModal}>Новая запись</Button>
       </div>
 
       <Card>
@@ -168,9 +150,10 @@ export default function AppointmentsPage() {
         </CardHeader>
         <CardContent>
           <div className="flex flex-wrap gap-4 items-end">
-            <label className="flex flex-col gap-1">
+            <label htmlFor="filter-doctor" className="flex flex-col gap-1">
               <span className="text-sm text-muted-foreground">Врач</span>
               <select
+                id="filter-doctor"
                 value={filterDoctor}
                 onChange={(e) => setFilterDoctor(e.target.value)}
                 className="rounded border px-2 py-1.5 text-sm min-w-[140px]"
@@ -181,9 +164,10 @@ export default function AppointmentsPage() {
                 ))}
               </select>
             </label>
-            <label className="flex flex-col gap-1">
+            <label htmlFor="filter-branch" className="flex flex-col gap-1">
               <span className="text-sm text-muted-foreground">Филиал</span>
               <select
+                id="filter-branch"
                 value={filterBranch}
                 onChange={(e) => setFilterBranch(e.target.value)}
                 className="rounded border px-2 py-1.5 text-sm min-w-[140px]"
@@ -194,9 +178,10 @@ export default function AppointmentsPage() {
                 ))}
               </select>
             </label>
-            <label className="flex flex-col gap-1">
+            <label htmlFor="filter-status" className="flex flex-col gap-1">
               <span className="text-sm text-muted-foreground">Статус</span>
               <select
+                id="filter-status"
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
                 className="rounded border px-2 py-1.5 text-sm min-w-[140px]"
@@ -208,18 +193,20 @@ export default function AppointmentsPage() {
                 <option value="completed">Выполнена</option>
               </select>
             </label>
-            <label className="flex flex-col gap-1">
+            <label htmlFor="filter-from" className="flex flex-col gap-1">
               <span className="text-sm text-muted-foreground">Дата с</span>
               <input
+                id="filter-from"
                 type="date"
                 value={filterFrom}
                 onChange={(e) => setFilterFrom(e.target.value)}
                 className="rounded border px-2 py-1.5 text-sm"
               />
             </label>
-            <label className="flex flex-col gap-1">
+            <label htmlFor="filter-to" className="flex flex-col gap-1">
               <span className="text-sm text-muted-foreground">Дата по</span>
               <input
+                id="filter-to"
                 type="date"
                 value={filterTo}
                 onChange={(e) => setFilterTo(e.target.value)}
@@ -281,17 +268,24 @@ export default function AppointmentsPage() {
       </Card>
 
       {modalOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div
+          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="appointment-dialog-title"
+          ref={modalRef}
+        >
           <Card className="w-full max-w-lg max-h-[90vh] overflow-y-auto">
             <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>Новая запись</CardTitle>
-              <Button variant="ghost" size="sm" onClick={() => setModalOpen(false)}>×</Button>
+              <CardTitle id="appointment-dialog-title">Новая запись</CardTitle>
+              <Button variant="ghost" size="sm" onClick={closeModal} aria-label="Закрыть">×</Button>
             </CardHeader>
             <CardContent className="space-y-4">
               {error && <p className="text-destructive text-sm">{error}</p>}
               <div>
-                <label className="block text-sm font-medium mb-1">Клиент</label>
+                <label htmlFor="modal-client" className="block text-sm font-medium mb-1">Клиент</label>
                 <select
+                  id="modal-client"
                   value={newClientId}
                   onChange={(e) => setNewClientId(e.target.value)}
                   className="w-full rounded border px-3 py-2 text-sm"
@@ -303,8 +297,9 @@ export default function AppointmentsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium mb-1">Услуга</label>
+                <label htmlFor="modal-service" className="block text-sm font-medium mb-1">Услуга</label>
                 <select
+                  id="modal-service"
                   value={newServiceId}
                   onChange={(e) => setNewServiceId(e.target.value)}
                   className="w-full rounded border px-3 py-2 text-sm"
@@ -319,8 +314,9 @@ export default function AppointmentsPage() {
                 )}
               </div>
               <div>
-                <label className="block text-sm font-medium mb-1">Врач</label>
+                <label htmlFor="modal-doctor" className="block text-sm font-medium mb-1">Врач</label>
                 <select
+                  id="modal-doctor"
                   value={newDoctorId}
                   onChange={(e) => setNewDoctorId(e.target.value)}
                   className="w-full rounded border px-3 py-2 text-sm"
@@ -332,8 +328,9 @@ export default function AppointmentsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium mb-1">Филиал</label>
+                <label htmlFor="modal-branch" className="block text-sm font-medium mb-1">Филиал</label>
                 <select
+                  id="modal-branch"
                   value={newBranchId}
                   onChange={(e) => setNewBranchId(e.target.value)}
                   className="w-full rounded border px-3 py-2 text-sm"
@@ -345,8 +342,9 @@ export default function AppointmentsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium mb-1">Дата (для слотов)</label>
+                <label htmlFor="modal-date" className="block text-sm font-medium mb-1">Дата (для слотов)</label>
                 <input
+                  id="modal-date"
                   type="date"
                   value={slotFromDate}
                   onChange={(e) => setSlotFromDate(e.target.value)}
@@ -354,8 +352,8 @@ export default function AppointmentsPage() {
                 />
               </div>
               {newDoctorId && newBranchId && newServiceId && (
-                <div>
-                  <label className="block text-sm font-medium mb-1">Доступные слоты</label>
+                <div role="group" aria-labelledby="modal-slots-label">
+                  <p id="modal-slots-label" className="block text-sm font-medium mb-1">Доступные слоты</p>
                   <div className="border rounded p-2 max-h-40 overflow-y-auto flex flex-wrap gap-2">
                     {slots.length === 0 ? (
                       <p className="text-muted-foreground text-sm">Выберите врача, филиал, услугу и дату — слоты подгрузятся здесь.</p>
@@ -377,10 +375,10 @@ export default function AppointmentsPage() {
                 </div>
               )}
               <div className="flex gap-2 pt-2">
-                <Button onClick={handleCreate} disabled={creating || !selectedSlot}>
+                <Button onClick={handleCreate} disabled={createMutation.isPending || !selectedSlot}>
                   Создать
                 </Button>
-                <Button variant="outline" onClick={() => setModalOpen(false)}>Закрыть</Button>
+                <Button variant="outline" onClick={closeModal}>Закрыть</Button>
               </div>
             </CardContent>
           </Card>

@@ -15,7 +15,12 @@ from app.models.tenant import (
     Holiday,
     DoctorBranch,
     ServiceDoctorBranch,
+    BookingScenario,
+    ScenarioStep,
 )
+from app.models.scheduling import Appointment
+from app.models.enums import AppointmentStatus
+from app.core.exceptions import ConflictError, ForbiddenError
 from app.schemas.tenant import (
     ClinicCreate,
     BranchCreate,
@@ -24,8 +29,13 @@ from app.schemas.tenant import (
     ServiceAvailabilityCreate,
     WorkingHoursCreate,
     HolidayCreate,
+    ScenarioCreate,
+    ScenarioUpdate,
+    ScenarioStepCreate,
 )
-from app.core.exceptions import NotFoundError, ForbiddenError, ConflictError
+from fastapi import status
+from app.core.exceptions import AppException, NotFoundError, ForbiddenError, ConflictError
+from app.core.normalize import validate_timezone
 
 
 async def get_tenant(db: AsyncSession, tenant_id: uuid.UUID) -> Tenant | None:
@@ -70,12 +80,17 @@ async def create_branch(db: AsyncSession, tenant_id: uuid.UUID, data: BranchCrea
     clinic = await get_clinic(db, data.clinic_id, tenant_id)
     if not clinic:
         raise NotFoundError("Clinic not found or does not belong to this tenant")
+    tz = data.timezone or "UTC"
+    try:
+        tz = validate_timezone(tz) or "UTC"
+    except ValueError:
+        tz = "UTC"
     branch = Branch(
         tenant_id=tenant_id,
         clinic_id=data.clinic_id,
         name=data.name,
         address=data.address,
-        timezone=data.timezone,
+        timezone=tz,
         is_active=data.is_active,
     )
     db.add(branch)
@@ -249,6 +264,21 @@ async def remove_service_availability(
 async def create_working_hours(
     db: AsyncSession, tenant_id: uuid.UUID, data: WorkingHoursCreate
 ) -> WorkingHours:
+    if data.start_time >= data.end_time:
+        raise ForbiddenError("start_time must be before end_time")
+    r = await db.execute(
+        select(WorkingHours).where(
+            WorkingHours.tenant_id == tenant_id,
+            WorkingHours.doctor_id == data.doctor_id,
+            WorkingHours.branch_id == data.branch_id,
+            WorkingHours.day_of_week == data.day_of_week,
+        )
+    )
+    for existing in r.scalars().all():
+        if existing.start_time < data.end_time and existing.end_time > data.start_time:
+            raise ConflictError(
+                "Working hours overlap with an existing entry for this doctor, branch, and day"
+            )
     wh = WorkingHours(
         tenant_id=tenant_id,
         doctor_id=data.doctor_id,
@@ -262,6 +292,43 @@ async def create_working_hours(
     return wh
 
 
+async def list_working_hours(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    doctor_id: uuid.UUID | None = None,
+    branch_id: uuid.UUID | None = None,
+):
+    q = select(WorkingHours).where(WorkingHours.tenant_id == tenant_id)
+    if doctor_id is not None:
+        q = q.where(
+            (WorkingHours.doctor_id == doctor_id) | (WorkingHours.doctor_id.is_(None))
+        )
+    if branch_id is not None:
+        q = q.where(
+            (WorkingHours.branch_id == branch_id) | (WorkingHours.branch_id.is_(None))
+        )
+    q = q.order_by(WorkingHours.doctor_id, WorkingHours.branch_id, WorkingHours.day_of_week, WorkingHours.start_time)
+    r = await db.execute(q)
+    return list(r.scalars().all())
+
+
+async def delete_working_hours(
+    db: AsyncSession, tenant_id: uuid.UUID, working_hours_id: uuid.UUID
+) -> bool:
+    r = await db.execute(
+        select(WorkingHours).where(
+            WorkingHours.id == working_hours_id,
+            WorkingHours.tenant_id == tenant_id,
+        )
+    )
+    wh = r.scalar_one_or_none()
+    if not wh:
+        return False
+    await db.delete(wh)
+    await db.flush()
+    return True
+
+
 async def create_holiday(db: AsyncSession, tenant_id: uuid.UUID, data: HolidayCreate) -> Holiday:
     h = Holiday(
         tenant_id=tenant_id,
@@ -272,3 +339,193 @@ async def create_holiday(db: AsyncSession, tenant_id: uuid.UUID, data: HolidayCr
     db.add(h)
     await db.flush()
     return h
+
+
+# --- Booking scenarios ---
+
+
+async def list_scenarios(db: AsyncSession, tenant_id: uuid.UUID):
+    r = await db.execute(
+        select(BookingScenario)
+        .where(BookingScenario.tenant_id == tenant_id)
+        .options(selectinload(BookingScenario.steps).selectinload(ScenarioStep.service))
+        .order_by(BookingScenario.sort_order, BookingScenario.name)
+    )
+    return list(r.scalars().unique().all())
+
+
+async def get_scenario(
+    db: AsyncSession, scenario_id: uuid.UUID, tenant_id: uuid.UUID
+) -> BookingScenario | None:
+    r = await db.execute(
+        select(BookingScenario)
+        .where(
+            BookingScenario.id == scenario_id,
+            BookingScenario.tenant_id == tenant_id,
+        )
+        .options(selectinload(BookingScenario.steps).selectinload(ScenarioStep.service))
+    )
+    return r.scalar_one_or_none()
+
+
+async def create_scenario(
+    db: AsyncSession, tenant_id: uuid.UUID, data: ScenarioCreate
+) -> BookingScenario:
+    if not data.steps:
+        raise AppException("Должен быть хотя бы один шаг", status_code=status.HTTP_400_BAD_REQUEST)
+    service_ids = [s.service_id for s in data.steps]
+    if len(service_ids) != len(set(service_ids)):
+        raise AppException(
+            "В сценарии одна услуга не может повторяться в разных шагах",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    scenario = BookingScenario(
+        tenant_id=tenant_id,
+        name=data.name,
+        sort_order=data.sort_order,
+    )
+    db.add(scenario)
+    await db.flush()
+    for s in data.steps:
+        service = await get_service(db, s.service_id, tenant_id)
+        if not service:
+            raise NotFoundError(
+                f"Service {s.service_id} not found or does not belong to this tenant"
+            )
+        step = ScenarioStep(
+            scenario_id=scenario.id,
+            service_id=s.service_id,
+            step_order=s.step_order,
+        )
+        db.add(step)
+    await db.flush()
+    await db.refresh(scenario, ["steps"])
+    return scenario
+
+
+async def update_scenario(
+    db: AsyncSession, scenario_id: uuid.UUID, tenant_id: uuid.UUID, data: ScenarioUpdate
+) -> BookingScenario | None:
+    scenario = await get_scenario(db, scenario_id, tenant_id)
+    if not scenario:
+        return None
+    if data.name is not None:
+        scenario.name = data.name
+    if data.sort_order is not None:
+        scenario.sort_order = data.sort_order
+    if data.steps is not None:
+        if len(data.steps) < 1:
+            raise AppException("Должен быть хотя бы один шаг", status_code=status.HTTP_400_BAD_REQUEST)
+        service_ids = [s.service_id for s in data.steps]
+        if len(service_ids) != len(set(service_ids)):
+            raise AppException(
+                "В сценарии одна услуга не может повторяться в разных шагах",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        for step in scenario.steps:
+            await db.delete(step)
+        await db.flush()
+        for s in data.steps:
+            service = await get_service(db, s.service_id, tenant_id)
+            if not service:
+                raise NotFoundError(
+                    f"Service {s.service_id} not found or does not belong to this tenant"
+                )
+            step = ScenarioStep(
+                scenario_id=scenario.id,
+                service_id=s.service_id,
+                step_order=s.step_order,
+            )
+            db.add(step)
+        await db.flush()
+        await db.refresh(scenario, ["steps"])
+    return scenario
+
+
+async def delete_scenario(
+    db: AsyncSession, scenario_id: uuid.UUID, tenant_id: uuid.UUID
+) -> bool:
+    scenario = await get_scenario(db, scenario_id, tenant_id)
+    if not scenario:
+        return False
+    await db.delete(scenario)
+    await db.flush()
+    return True
+
+
+def get_required_previous_services(
+    scenarios: list[BookingScenario], service_id: uuid.UUID
+) -> list[tuple[uuid.UUID, int]]:
+    """
+    For a given service_id, return list of (service_id, step_order) that must be
+    completed/scheduled before this service. Uses one scenario that contains
+    this service (e.g. with minimum step_order for this service).
+    """
+    candidates: list[tuple[BookingScenario, int]] = []
+    for sc in scenarios:
+        for step in sc.steps:
+            if step.service_id == service_id:
+                candidates.append((sc, step.step_order))
+                break
+    if not candidates:
+        return []
+    # Pick scenario where this service has the smallest step_order (earliest occurrence)
+    _scenario, my_order = min(candidates, key=lambda x: x[1])
+    # Find that scenario again to get steps
+    for sc in scenarios:
+        my_step = next((s for s in sc.steps if s.service_id == service_id), None)
+        if my_step is None or my_step.step_order != my_order:
+            continue
+        prev_list = [(s.service_id, s.step_order) for s in sc.steps if s.step_order < my_order]
+        return sorted(prev_list, key=lambda x: x[1])
+    return []
+
+
+async def get_required_previous_services_for_service(
+    db: AsyncSession, tenant_id: uuid.UUID, service_id: uuid.UUID
+) -> list[tuple[uuid.UUID, int]]:
+    """Load scenarios and return required previous (service_id, step_order) for the given service (min step_order heuristic)."""
+    scenarios = await list_scenarios(db, tenant_id)
+    return get_required_previous_services(scenarios, service_id)
+
+
+async def get_required_previous_services_for_scenario(
+    db: AsyncSession, tenant_id: uuid.UUID, scenario_id: uuid.UUID, service_id: uuid.UUID
+) -> list[tuple[uuid.UUID, int]]:
+    """Return required previous (service_id, step_order) for this service within the given scenario only."""
+    scenario = await get_scenario(db, scenario_id, tenant_id)
+    if not scenario:
+        return []
+    for step in scenario.steps:
+        if step.service_id == service_id:
+            prev_list = [(s.service_id, s.step_order) for s in scenario.steps if s.step_order < step.step_order]
+            return sorted(prev_list, key=lambda x: x[1])
+    return []
+
+
+async def get_first_scenario_containing_service(
+    db: AsyncSession, tenant_id: uuid.UUID, service_id: uuid.UUID
+) -> uuid.UUID | None:
+    """Return the first scenario (by sort_order) that contains this service, or None."""
+    scenarios = await list_scenarios(db, tenant_id)
+    for sc in scenarios:
+        for step in sc.steps:
+            if step.service_id == service_id:
+                return sc.id
+    return None
+
+
+async def client_has_service_completed_or_scheduled(
+    db: AsyncSession, tenant_id: uuid.UUID, client_id: uuid.UUID, service_id: uuid.UUID
+) -> bool:
+    """True if client has at least one appointment for this service with status != CANCELLED and not deleted."""
+    r = await db.execute(
+        select(Appointment).where(
+            Appointment.tenant_id == tenant_id,
+            Appointment.client_id == client_id,
+            Appointment.service_id == service_id,
+            Appointment.status != AppointmentStatus.CANCELLED,
+            Appointment.deleted_at.is_(None),
+        ).limit(1)
+    )
+    return r.scalar_one_or_none() is not None

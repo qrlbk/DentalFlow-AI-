@@ -57,25 +57,29 @@ export default function ResetPasswordPage() {
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-sm font-medium mb-1">Новый пароль</label>
+              <label htmlFor="reset-password" className="block text-sm font-medium mb-1">Новый пароль</label>
               <input
+                id="reset-password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full rounded-md border border-input bg-background px-3 py-2"
                 required
                 minLength={6}
+                autoComplete="new-password"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-1">Подтверждение</label>
+              <label htmlFor="reset-confirm" className="block text-sm font-medium mb-1">Подтверждение</label>
               <input
+                id="reset-confirm"
                 type="password"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 className="w-full rounded-md border border-input bg-background px-3 py-2"
                 required
                 minLength={6}
+                autoComplete="new-password"
               />
             </div>
             {error && <p className="text-sm text-destructive">{error}</p>}

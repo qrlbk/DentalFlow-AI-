@@ -46,6 +46,7 @@ class ReminderType(str, enum.Enum):
 
 class ReminderStatus(str, enum.Enum):
     PENDING = "pending"
+    PROCESSING = "processing"
     SENT = "sent"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -69,3 +70,28 @@ class ClientStatus(str, enum.Enum):
     LEAD = "lead"
     PATIENT = "patient"
     INACTIVE = "inactive"
+
+
+class BookingSessionStatus(str, enum.Enum):
+    DRAFT = "draft"
+    SLOTS_OFFERED = "slots_offered"
+    SLOT_SELECTED = "slot_selected"
+    APPOINTMENT_CREATED = "appointment_created"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+class BookingOfferedBy(str, enum.Enum):
+    AI = "ai"
+    HUMAN = "human"
+
+
+class LostLeadReason(str, enum.Enum):
+    NO_REPLY = "no_reply"
+    NO_SLOTS_FIT = "no_slots_fit"
+    PRICING_OBJECTION = "pricing_objection"
+    WANTS_HUMAN = "wants_human"
+    WRONG_CLINIC = "wrong_clinic"
+    DUPLICATE = "duplicate"
+    SPAM = "spam"
+    OTHER = "other"

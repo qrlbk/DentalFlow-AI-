@@ -1,7 +1,7 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Enum as SaEnum, ForeignKey, Index, String, Text
+from sqlalchemy import Date, Enum as SaEnum, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -45,6 +45,9 @@ class Client(Base):
     phone: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     language: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    gender: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    preferred_time: Mapped[str | None] = mapped_column(String(50), nullable=True)
     source_channel: Mapped[str | None] = mapped_column(String(50), nullable=True)
     first_contact_at: Mapped[datetime | None] = mapped_column(nullable=True)
     last_contact_at: Mapped[datetime | None] = mapped_column(nullable=True)
@@ -58,6 +61,10 @@ class Client(Base):
     )
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    merged_into_client_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("clients.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow

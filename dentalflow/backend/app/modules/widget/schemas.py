@@ -6,6 +6,7 @@ from pydantic import BaseModel
 
 class WidgetInitRequest(BaseModel):
     tenant_slug: str
+    session_token: str | None = None  # If present, reuse existing session instead of creating new client
 
 
 class WidgetInitResponse(BaseModel):

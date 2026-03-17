@@ -1,19 +1,34 @@
+import hashlib
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.scheduling import Appointment
 from app.models.tenant import WorkingHours, Holiday, Service, DoctorBranch, Branch, Doctor, ServiceDoctorBranch
 from app.models.client import Client
 from app.models.notification import Reminder
-from app.models.enums import ReminderType
+from app.models.enums import ReminderType, ReminderStatus
 from app.models.enums import AppointmentStatus
-from app.schemas.scheduling import AppointmentCreate, SlotResponse
+from app.schemas.scheduling import AppointmentCreate, AppointmentReschedule, SlotResponse
 from app.core.exceptions import ConflictError, NotFoundError, ForbiddenError
+from app.core.deps import check_tenant_id
 from app.modules.analytics.service import emit_event
+from app.workers.confirmation import send_booking_confirmation, send_reschedule_confirmation
+from app.modules.tenant.service import (
+    get_required_previous_services_for_service,
+    get_required_previous_services_for_scenario,
+    client_has_service_completed_or_scheduled,
+)
+
+
+def _appointment_lock_key(doctor_id: uuid.UUID, start_at: datetime) -> int:
+    """Stable bigint for pg_advisory_xact_lock (same doctor+slot => same key)."""
+    raw = f"{doctor_id}{start_at.isoformat()}".encode()
+    h = hashlib.sha256(raw).digest()
+    return int.from_bytes(h[:8], "big") % (2**63)
 
 
 def _merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
@@ -146,6 +161,7 @@ async def get_available_slots(
             Appointment.start_at < end_dt_utc,
             Appointment.end_at > start_dt_utc,
             Appointment.status != AppointmentStatus.CANCELLED,
+            Appointment.deleted_at.is_(None),
         )
     )
     appointments = list(r.scalars().all())
@@ -275,15 +291,49 @@ async def create_appointment(
     if not r.scalar_one_or_none():
         raise ForbiddenError("Service is not available for this doctor at this branch")
 
+    # When booking within a scenario (e.g. widget), check previous steps. Otherwise allow (e.g. manual create from dashboard).
+    if data.scenario_id:
+        required_previous = await get_required_previous_services_for_scenario(
+            db, tenant_id, data.scenario_id, data.service_id
+        )
+    else:
+        # Manual booking from dashboard or standalone service: no prerequisite check
+        required_previous = []
+    missing: list[uuid.UUID] = []
+    for prev_service_id, _ in required_previous:
+        has = await client_has_service_completed_or_scheduled(
+            db, tenant_id, data.client_id, prev_service_id
+        )
+        if not has:
+            missing.append(prev_service_id)
+    if missing:
+        r = await db.execute(
+            select(Service).where(
+                Service.id.in_(missing),
+                Service.tenant_id == tenant_id,
+            )
+        )
+        names = [s.name for s in r.scalars().all()]
+        raise ForbiddenError(
+            "Сначала необходимо пройти: " + ", ".join(names),
+            detail={"error_code": "prerequisite_not_met", "required_services": [str(sid) for sid in missing]},
+        )
+
     duration_minutes = service.duration_minutes
     buffer_minutes = service.buffer_minutes or 0
     end_at = data.start_at + timedelta(minutes=duration_minutes)
 
+    # Advisory lock so concurrent creates for same doctor+time serialize
+    lock_key = _appointment_lock_key(data.doctor_id, data.start_at)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+
+    # Conflict check
     r = await db.execute(
         select(Appointment).where(
             Appointment.tenant_id == tenant_id,
             Appointment.doctor_id == data.doctor_id,
             Appointment.status != AppointmentStatus.CANCELLED,
+            Appointment.deleted_at.is_(None),
             Appointment.start_at < end_at + timedelta(minutes=buffer_minutes),
             Appointment.end_at > data.start_at - timedelta(minutes=buffer_minutes),
         )
@@ -291,6 +341,20 @@ async def create_appointment(
     for existing in r.scalars().all():
         if existing.start_at < end_at + timedelta(minutes=buffer_minutes) and existing.end_at > data.start_at - timedelta(minutes=buffer_minutes):
             raise ConflictError("Time slot conflicts with an existing appointment")
+
+    # Re-check immediately before insert (same transaction, after lock)
+    r2 = await db.execute(
+        select(Appointment).where(
+            Appointment.tenant_id == tenant_id,
+            Appointment.doctor_id == data.doctor_id,
+            Appointment.status != AppointmentStatus.CANCELLED,
+            Appointment.deleted_at.is_(None),
+            Appointment.start_at < end_at + timedelta(minutes=buffer_minutes),
+            Appointment.end_at > data.start_at - timedelta(minutes=buffer_minutes),
+        )
+    )
+    if r2.scalar_one_or_none():
+        raise ConflictError("Time slot conflicts with an existing appointment")
 
     appointment = Appointment(
         tenant_id=tenant_id,
@@ -325,6 +389,7 @@ async def create_appointment(
     db.add(reminder_2h)
     await db.flush()
     await emit_event(db, tenant_id, "appointment_created", "appointment", appointment.id, None)
+    send_booking_confirmation.delay(str(appointment.id), str(tenant_id))
     return appointment
 
 
@@ -340,7 +405,7 @@ async def list_appointments(
     page: int = 1,
     size: int = 20,
 ) -> list[Appointment]:
-    q = select(Appointment).where(Appointment.tenant_id == tenant_id)
+    q = select(Appointment).where(Appointment.tenant_id == tenant_id, Appointment.deleted_at.is_(None))
     if doctor_id is not None:
         q = q.where(Appointment.doctor_id == doctor_id)
     if branch_id is not None:
@@ -365,9 +430,13 @@ async def get_appointment(
         select(Appointment).where(
             Appointment.id == appointment_id,
             Appointment.tenant_id == tenant_id,
+            Appointment.deleted_at.is_(None),
         )
     )
-    return r.scalar_one_or_none()
+    appt = r.scalar_one_or_none()
+    if appt:
+        check_tenant_id(appt.tenant_id, str(tenant_id))
+    return appt
 
 
 async def cancel_appointment(
@@ -377,6 +446,146 @@ async def cancel_appointment(
     if not appt:
         return None
     appt.status = AppointmentStatus.CANCELLED
+    r = await db.execute(
+        select(Reminder).where(
+            Reminder.appointment_id == appointment_id,
+            Reminder.tenant_id == tenant_id,
+            Reminder.status == ReminderStatus.PENDING,
+        )
+    )
+    for reminder in r.scalars().all():
+        reminder.status = ReminderStatus.CANCELLED
     await db.flush()
     await emit_event(db, tenant_id, "appointment_cancelled", "appointment", appointment_id, None)
+    return appt
+
+
+async def confirm_appointment(
+    db: AsyncSession, appointment_id: uuid.UUID, tenant_id: uuid.UUID
+) -> Appointment | None:
+    appt = await get_appointment(db, appointment_id, tenant_id)
+    if not appt:
+        return None
+    if appt.status != AppointmentStatus.PENDING_CONFIRMATION:
+        raise ForbiddenError(
+            "Appointment can only be confirmed from pending_confirmation status",
+            detail={"current_status": appt.status.value},
+        )
+    appt.status = AppointmentStatus.CONFIRMED
+    await db.flush()
+    await emit_event(db, tenant_id, "appointment_confirmed", "appointment", appointment_id, None)
+    return appt
+
+
+async def complete_appointment(
+    db: AsyncSession, appointment_id: uuid.UUID, tenant_id: uuid.UUID
+) -> Appointment | None:
+    appt = await get_appointment(db, appointment_id, tenant_id)
+    if not appt:
+        return None
+    if appt.status not in (AppointmentStatus.CONFIRMED, AppointmentStatus.PENDING_CONFIRMATION):
+        raise ForbiddenError(
+            "Appointment can only be completed when confirmed or pending confirmation",
+            detail={"current_status": appt.status.value},
+        )
+    appt.status = AppointmentStatus.COMPLETED
+    await db.flush()
+    return appt
+
+
+async def mark_no_show(
+    db: AsyncSession, appointment_id: uuid.UUID, tenant_id: uuid.UUID
+) -> Appointment | None:
+    appt = await get_appointment(db, appointment_id, tenant_id)
+    if not appt:
+        return None
+    if appt.status not in (AppointmentStatus.CONFIRMED, AppointmentStatus.PENDING_CONFIRMATION):
+        raise ForbiddenError(
+            "No-show can only be marked when confirmed or pending confirmation",
+            detail={"current_status": appt.status.value},
+        )
+    appt.status = AppointmentStatus.NO_SHOW
+    await db.flush()
+    await emit_event(db, tenant_id, "no_show_marked", "appointment", appointment_id, None)
+    return appt
+
+
+async def reschedule_appointment(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    appointment_id: uuid.UUID,
+    data: AppointmentReschedule,
+) -> Appointment:
+    appt = await get_appointment(db, appointment_id, tenant_id)
+    if not appt:
+        raise NotFoundError("Appointment not found")
+    if appt.status == AppointmentStatus.CANCELLED:
+        raise ForbiddenError("Cannot reschedule a cancelled appointment")
+    if appt.status in (AppointmentStatus.COMPLETED, AppointmentStatus.NO_SHOW):
+        raise ForbiddenError("Cannot reschedule a completed or no-show appointment")
+
+    r = await db.execute(
+        select(Service).where(
+            Service.id == appt.service_id,
+            Service.tenant_id == tenant_id,
+        )
+    )
+    service = r.scalar_one_or_none()
+    if not service:
+        raise NotFoundError("Service not found")
+    duration_minutes = service.duration_minutes
+    buffer_minutes = service.buffer_minutes or 0
+    new_start = data.start_at
+    if new_start.tzinfo:
+        new_start = new_start.replace(tzinfo=None)
+    new_end = new_start + timedelta(minutes=duration_minutes)
+
+    lock_key = _appointment_lock_key(appt.doctor_id, new_start)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+
+    r = await db.execute(
+        select(Appointment).where(
+            Appointment.tenant_id == tenant_id,
+            Appointment.doctor_id == appt.doctor_id,
+            Appointment.id != appointment_id,
+            Appointment.deleted_at.is_(None),
+            Appointment.status != AppointmentStatus.CANCELLED,
+            Appointment.start_at < new_end + timedelta(minutes=buffer_minutes),
+            Appointment.end_at > new_start - timedelta(minutes=buffer_minutes),
+        )
+    )
+    for existing in r.scalars().all():
+        if existing.start_at < new_end + timedelta(minutes=buffer_minutes) and existing.end_at > new_start - timedelta(minutes=buffer_minutes):
+            raise ConflictError("Time slot conflicts with an existing appointment")
+
+    appt.start_at = new_start
+    appt.end_at = new_end
+    appt.status = AppointmentStatus.RESCHEDULED
+    r_rem = await db.execute(
+        select(Reminder).where(
+            Reminder.appointment_id == appointment_id,
+            Reminder.tenant_id == tenant_id,
+            Reminder.status == ReminderStatus.PENDING,
+        )
+    )
+    for rem in r_rem.scalars().all():
+        rem.status = ReminderStatus.CANCELLED
+    reminder_24h = Reminder(
+        tenant_id=tenant_id,
+        appointment_id=appt.id,
+        type=ReminderType.REMINDER,
+        scheduled_at=new_start - timedelta(hours=24),
+        channel="email",
+    )
+    reminder_2h = Reminder(
+        tenant_id=tenant_id,
+        appointment_id=appt.id,
+        type=ReminderType.REMINDER,
+        scheduled_at=new_start - timedelta(hours=2),
+        channel="email",
+    )
+    db.add(reminder_24h)
+    db.add(reminder_2h)
+    await db.flush()
+    send_reschedule_confirmation.delay(str(appointment_id), str(tenant_id))
     return appt

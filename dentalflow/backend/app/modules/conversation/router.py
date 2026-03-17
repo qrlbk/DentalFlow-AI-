@@ -28,6 +28,7 @@ async def list_conversations_route(
     status: str | None = Query(None),
     channel: str | None = Query(None),
     client_id: UUID | None = Query(None),
+    branch_id: UUID | None = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
 ):
@@ -39,7 +40,7 @@ async def list_conversations_route(
             from fastapi import HTTPException
             raise HTTPException(422, detail=f"Invalid status: {status}")
     items = await list_conversations(
-        db, UUID(tenant_id), status=status, channel=channel, client_id=client_id, page=page, size=size
+        db, UUID(tenant_id), status=status, channel=channel, client_id=client_id, branch_id=branch_id, page=page, size=size
     )
     return [ConversationResponse.model_validate(c) for c in items]
 

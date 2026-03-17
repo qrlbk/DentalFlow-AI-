@@ -3,8 +3,7 @@
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { WidgetContainer, type WidgetMessage } from "@/components/widget/WidgetContainer";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+import { widgetApi } from "@/lib/api";
 
 export default function WidgetPage() {
   const params = useParams();
@@ -18,12 +17,8 @@ export default function WidgetPage() {
 
   const loadMessages = useCallback(async (token: string) => {
     try {
-      const res = await fetch(
-        `${API_BASE}/widget/messages?session_token=${encodeURIComponent(token)}`
-      );
-      if (!res.ok) throw new Error("Не удалось загрузить сообщения");
-      const data = await res.json();
-      setMessages((data.messages || []).map((m: { id: string; sender_type: string; text: string; created_at: string }) => ({
+      const data = await widgetApi.getMessages(token);
+      setMessages((data.messages || []).map((m) => ({
         id: m.id,
         sender_type: m.sender_type,
         text: m.text,
@@ -39,16 +34,7 @@ export default function WidgetPage() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(`${API_BASE}/widget/init`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ tenant_slug: slug }),
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error((err as { detail?: string }).detail || "Клиника не найдена");
-        }
-        const data = await res.json();
+        const data = await widgetApi.init(slug);
         if (cancelled) return;
         setSessionToken(data.session_token);
         setClinicName(data.clinic_name || "Клиника");
@@ -68,13 +54,7 @@ export default function WidgetPage() {
       if (!sessionToken) return;
       setSending(true);
       try {
-        const res = await fetch(`${API_BASE}/widget/messages`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ session_token: sessionToken, text }),
-        });
-        if (!res.ok) throw new Error("Ошибка отправки");
-        const data = await res.json();
+        const data = await widgetApi.sendMessage(sessionToken, text);
         setMessages((prev) => [
           ...prev,
           {

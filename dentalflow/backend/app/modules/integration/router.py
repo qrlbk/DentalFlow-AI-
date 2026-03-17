@@ -1,3 +1,4 @@
+import json
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, status
@@ -7,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import require_tenant_access
+from app.core.webhook_verify import verify_whatsapp_signature, verify_email_inbound_auth
 from app.schemas.integration import IntegrationCreate, IntegrationResponse
 from app.modules.integration.service import (
     create_integration,
@@ -38,20 +40,39 @@ async def create_integration_route(
 
 @router.post("/webhook/whatsapp")
 async def whatsapp_webhook(request: Request):
-    body = await request.json()
+    body_bytes = await request.body()
+    signature = request.headers.get("X-Hub-Signature-256")
+    if not verify_whatsapp_signature(body_bytes, signature):
+        return JSONResponse(
+            content={"detail": "Invalid signature"},
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    try:
+        body = json.loads(body_bytes.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JSONResponse(
+            content={"detail": "Invalid JSON"},
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
     return await handle_whatsapp_webhook(body)
 
 
 @router.post("/email/inbound")
 async def email_inbound_webhook(
+    request: Request,
     payload: EmailInboundPayload,
     db: AsyncSession = Depends(get_db),
 ):
     """
     Webhook for inbound email (e.g. SendGrid Inbound Parse, Mailgun).
-    Body: from_email, to_email, subject, text (or body).
-    Set EMAIL_INBOUND_TENANT_ID in .env to the tenant UUID that should receive all inbound.
+    When EMAIL_INBOUND_WEBHOOK_SECRET is set, Authorization: Bearer <secret> is required.
     """
+    auth_header = request.headers.get("Authorization")
+    if not verify_email_inbound_auth(auth_header):
+        return JSONResponse(
+            content={"detail": "Unauthorized"},
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
     text = payload.text or payload.body
     result = await handle_email_inbound(
         db,

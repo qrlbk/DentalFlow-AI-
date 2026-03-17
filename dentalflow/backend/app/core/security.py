@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -5,6 +6,23 @@ import bcrypt
 from jose import JWTError, jwt
 
 from .config import settings
+
+# Reserved JWT claims that must not be overwritten by extra_claims
+_RESERVED_CLAIMS = frozenset({"sub", "exp", "iat", "type", "role", "jti", "tenant_id", "branch_id"})
+
+# Lazy sync Redis for JWT blocklist (used by decode_token)
+_redis_blocklist = None
+
+
+def _get_redis_blocklist():
+    global _redis_blocklist
+    if _redis_blocklist is None and settings.redis_url:
+        try:
+            import redis
+            _redis_blocklist = redis.from_url(settings.redis_url, decode_responses=True)
+        except Exception:
+            pass
+    return _redis_blocklist
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -26,6 +44,7 @@ def create_access_token(
     subject: str | int,
     tenant_id: str | int | None = None,
     role: str | None = None,
+    branch_id: str | int | None = None,
     extra_claims: dict[str, Any] | None = None,
 ) -> str:
     expire = datetime.now(timezone.utc) + timedelta(
@@ -36,13 +55,17 @@ def create_access_token(
         "exp": expire,
         "iat": datetime.now(timezone.utc),
         "type": "access",
+        "jti": str(uuid.uuid4()),
     }
     if tenant_id is not None:
         to_encode["tenant_id"] = str(tenant_id)
     if role is not None:
         to_encode["role"] = role
+    if branch_id is not None:
+        to_encode["branch_id"] = str(branch_id)
     if extra_claims:
-        to_encode.update(extra_claims)
+        filtered = {k: v for k, v in extra_claims.items() if k not in _RESERVED_CLAIMS}
+        to_encode.update(filtered)
     return jwt.encode(
         to_encode,
         settings.jwt_secret_key,
@@ -59,21 +82,34 @@ def create_refresh_token(subject: str | int) -> str:
         "exp": expire,
         "iat": datetime.now(timezone.utc),
         "type": "refresh",
+        "jti": str(uuid.uuid4()),
     }
     return jwt.encode(
         to_encode,
-        settings.jwt_secret_key,
+        settings.jwt_refresh_secret,
         algorithm=settings.jwt_algorithm,
     )
 
 
 def decode_token(token: str) -> dict[str, Any] | None:
+    """Decode and validate access token only. Rejects other token types and revoked jti."""
     try:
         payload = jwt.decode(
             token,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
         )
+        if payload.get("type") != "access":
+            return None
+        jti = payload.get("jti")
+        if jti:
+            r = _get_redis_blocklist()
+            if r is not None:
+                try:
+                    if r.sismember("jwt:blocklist", jti):
+                        return None
+                except Exception:
+                    pass
         return payload
     except JWTError:
         return None
@@ -89,6 +125,7 @@ def create_widget_session_token(client_id: str | None, tenant_id: str | None) ->
         "exp": expire,
         "iat": datetime.now(timezone.utc),
         "type": "widget_session",
+        "jti": str(uuid.uuid4()),
     }
     if client_id is not None:
         to_encode["client_id"] = str(client_id)
@@ -96,7 +133,7 @@ def create_widget_session_token(client_id: str | None, tenant_id: str | None) ->
         to_encode["tenant_id"] = str(tenant_id)
     return jwt.encode(
         to_encode,
-        settings.jwt_secret_key,
+        settings.jwt_widget_secret,
         algorithm=settings.jwt_algorithm,
     )
 
@@ -105,7 +142,7 @@ def decode_widget_session_token(token: str) -> dict[str, Any] | None:
     try:
         payload = jwt.decode(
             token,
-            settings.jwt_secret_key,
+            settings.jwt_widget_secret,
             algorithms=[settings.jwt_algorithm],
         )
         if payload.get("type") != "widget_session":
@@ -126,10 +163,11 @@ def create_password_reset_token(subject: str | int) -> str:
         "exp": expire,
         "iat": datetime.now(timezone.utc),
         "type": "password_reset",
+        "jti": str(uuid.uuid4()),
     }
     return jwt.encode(
         to_encode,
-        settings.jwt_secret_key,
+        settings.jwt_reset_secret,
         algorithm=settings.jwt_algorithm,
     )
 
@@ -138,10 +176,25 @@ def decode_password_reset_token(token: str) -> dict[str, Any] | None:
     try:
         payload = jwt.decode(
             token,
-            settings.jwt_secret_key,
+            settings.jwt_reset_secret,
             algorithms=[settings.jwt_algorithm],
         )
         if payload.get("type") != "password_reset":
+            return None
+        return payload
+    except JWTError:
+        return None
+
+
+def decode_refresh_token(token: str) -> dict[str, Any] | None:
+    """Decode refresh token only. Uses jwt_refresh_secret."""
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_refresh_secret,
+            algorithms=[settings.jwt_algorithm],
+        )
+        if payload.get("type") != "refresh":
             return None
         return payload
     except JWTError:

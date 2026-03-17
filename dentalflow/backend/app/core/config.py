@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import List
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,11 +32,29 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/1"
 
-    # JWT
+    # JWT (use separate secrets per token type in production)
     jwt_secret_key: str = "change-me-in-production"
+    jwt_refresh_secret: str = ""
+    jwt_widget_secret: str = ""
+    jwt_reset_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 60
     jwt_refresh_token_expire_days: int = 7
+
+    @model_validator(mode="after")
+    def validate_jwt_and_fallback_secrets(self):
+        if self.environment == "production" and self.jwt_secret_key == "change-me-in-production":
+            raise ValueError("jwt_secret_key must be set in production (cannot use default)")
+        if self.jwt_refresh_secret and self.jwt_widget_secret and self.jwt_reset_secret:
+            return self
+        data = self.model_dump()
+        if not data.get("jwt_refresh_secret"):
+            data["jwt_refresh_secret"] = self.jwt_secret_key
+        if not data.get("jwt_widget_secret"):
+            data["jwt_widget_secret"] = self.jwt_secret_key
+        if not data.get("jwt_reset_secret"):
+            data["jwt_reset_secret"] = self.jwt_secret_key
+        return type(self)(**data)
 
     # CORS
     cors_origins: List[str] = [
@@ -64,11 +82,16 @@ class Settings(BaseSettings):
     whatsapp_api_url: str = ""
     whatsapp_api_token: str = ""
     whatsapp_phone_number_id: str = ""
+    whatsapp_app_secret: str = ""  # For X-Hub-Signature-256 verification
+
+    # Email inbound webhook auth (Bearer token or leave empty to skip in dev)
+    email_inbound_webhook_secret: str = ""
 
     # LLM
     openai_api_key: str = ""
     llm_provider: str = "openai"
     llm_model: str = "gpt-4o-mini"
+    openai_timeout_seconds: float = 30.0
 
     # Email (optional)
     smtp_host: str = ""
@@ -77,12 +100,23 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from_email: str = "noreply@dentalflow.ai"
 
-    # Rate limiting (auth and widget/init are exempt in middleware)
+    # Rate limiting (Redis-based; auth and widget have stricter limits)
     rate_limit_requests: int = 200
     rate_limit_window_seconds: int = 60
+    rate_limit_auth_requests: int = 10
+    rate_limit_auth_window_seconds: int = 60
+    rate_limit_widget_requests: int = 30
+    rate_limit_widget_window_seconds: int = 60
+    # Comma-separated IPs/CIDRs for trusted proxies (x-forwarded-for); empty = use request.client.host only
+    trusted_proxies: str = ""
 
     # Frontend URL (for password reset link, etc.)
     frontend_url: str = "http://localhost:3000"
+
+    # Auth cookie names (for httpOnly cookie-based auth)
+    auth_cookie_access_name: str = "dentalflow_access_token"
+    auth_cookie_refresh_name: str = "dentalflow_refresh_token"
+    auth_cookie_role_name: str = "dentalflow_role"  # Not httpOnly, for middleware role check
 
     # Email inbound webhook: tenant ID to receive all inbound (optional; if set, to_email is ignored)
     email_inbound_tenant_id: str = ""

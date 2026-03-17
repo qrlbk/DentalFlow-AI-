@@ -8,6 +8,7 @@ from app.modules.tenant.service import (
     list_doctors,
     list_services,
     list_service_availability,
+    list_scenarios,
 )
 from app.modules.knowledge_base.service import get_tenant_knowledge_context
 
@@ -54,6 +55,22 @@ async def build_ai_context(
             parts.append("Врачи: " + ", ".join(d.full_name for d in doctors[:20]))
         if services and not availability:
             parts.append("Услуги: " + ", ".join(s.name for s in services[:20]))
+        # Booking scenarios (multi-step rules)
+        scenarios = await list_scenarios(db, tenant_id)
+        if scenarios:
+            scenario_lines = []
+            for sc in scenarios:
+                step_strs = [f"шаг {s.step_order} — {service_names.get(s.service_id, str(s.service_id)[:8])}" for s in sc.steps]
+                scenario_lines.append(f"{sc.name}: " + "; ".join(step_strs))
+            parts.append("Сценарии записи: " + " | ".join(scenario_lines))
+            parts.append(
+                "Для записи на услугу не с первого шага клиент должен уже иметь выполненную или запланированную предыдущую по порядку "
+                "(например, для записи на лечение нужна консультация)."
+            )
+            parts.append(
+                "Правило: для записи на услугу из сценария клиент должен сначала пройти предыдущие шаги. "
+                "Если клиент просит запись на лечение/диагностику и не проходил консультацию — предложи сначала консультацию (или первый недостающий шаг)."
+            )
     if include_kb:
         kb = await get_tenant_knowledge_context(db, tenant_id, limit=kb_limit, language=language)
         if kb:

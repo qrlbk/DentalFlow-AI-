@@ -6,9 +6,17 @@ from starlette.responses import Response
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from .core.config import settings
-from .core.rate_limit import _get_client_ip, is_rate_limited
+from .core.redis_client import init_redis, close_redis, get_redis
+from .core.rate_limit import (
+    _get_client_ip,
+    get_rate_limit_config,
+    is_rate_limited,
+    is_rate_limited_redis,
+    _endpoint_group,
+)
 from .core.exceptions import (
     AppException,
     app_exception_handler,
@@ -16,16 +24,62 @@ from .core.exceptions import (
 )
 from fastapi.exceptions import RequestValidationError
 from .api.v1.router import api_router
-
+from .core.database import async_session_factory
 
 from .core.logging_config import setup_logging
+from .core.security import decode_token
+import logging as _logging
 
 setup_logging()
+_logger = _logging.getLogger(__name__)
+
+
+class RLSTenantMiddleware(BaseHTTPMiddleware):
+    """Set request.state.tenant_id from JWT for RLS (app.current_tenant_id)."""
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        request.state.tenant_id = None
+        raw = request.cookies.get(settings.auth_cookie_access_name) or request.headers.get("Authorization", "").replace("Bearer ", "")
+        if raw:
+            try:
+                payload = decode_token(raw)
+                if payload and payload.get("type") == "access":
+                    request.state.tenant_id = payload.get("tenant_id")
+            except Exception:
+                _logger.debug("RLS middleware: failed to decode token", exc_info=True)
+        return await call_next(request)
+
+
+class RequestIdMiddleware(BaseHTTPMiddleware):
+    """Add request_id to request.state and structlog context for correlation."""
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        import uuid
+        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        request.state.request_id = request_id
+        try:
+            import structlog.contextvars as cv
+            cv.bind_contextvars(request_id=request_id)
+        except (AttributeError, TypeError):
+            pass  # structlog version without bind_contextvars
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = request_id
+            return response
+        finally:
+            try:
+                import structlog.contextvars as cv
+                cv.clear_contextvars()
+            except (AttributeError, TypeError):
+                pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    redis = await init_redis(settings.redis_url)
+    app.state.redis = redis
     yield
+    await close_redis()
 
 
 app = FastAPI(
@@ -47,29 +101,27 @@ def _is_origin_allowed(origin: str) -> bool:
     return False
 
 
-def _skip_rate_limit(path: str) -> bool:
-    """Don't rate-limit health, auth (login/register/refresh/etc), or widget init."""
-    if path == "/health":
-        return True
-    if path.startswith("/api/v1/auth"):
-        return True
-    if path == "/api/v1/widget/init":
-        return True
-    return False
-
-
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Limit requests per IP; skip OPTIONS, health, auth, widget init. Returns 429 when exceeded."""
+    """Redis-based rate limit per IP and endpoint group. Auth/widget have stricter limits. 429 when exceeded."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
-        if request.method == "OPTIONS" or _skip_rate_limit(request.url.path):
+        if request.method == "OPTIONS":
             return await call_next(request)
-        key = _get_client_ip(request)
-        limited, retry_after = is_rate_limited(
-            key,
-            max_requests=settings.rate_limit_requests,
-            window_seconds=float(settings.rate_limit_window_seconds),
-        )
+        path = request.url.path
+        config = get_rate_limit_config(path)
+        if config is None:
+            return await call_next(request)
+        max_requests, window_seconds = config
+        client_ip = _get_client_ip(request)
+        group = _endpoint_group(path)
+        key = f"{client_ip}:{group}"
+        redis = getattr(request.app.state, "redis", None)
+        if redis is not None:
+            limited, retry_after = await is_rate_limited_redis(
+                redis, key, max_requests, float(window_seconds)
+            )
+        else:
+            limited, retry_after = is_rate_limited(key, max_requests, float(window_seconds))
         if limited:
             return Response(
                 status_code=429,
@@ -108,6 +160,8 @@ _cors_regex = None
 if settings.environment == "development":
     _cors_regex = r"http://(localhost|127\.0\.0\.1)(:\d+)?"
 
+app.add_middleware(RequestIdMiddleware)
+app.add_middleware(RLSTenantMiddleware)
 app.add_middleware(PreflightMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
@@ -120,8 +174,26 @@ app.add_middleware(
     expose_headers=["*"],
 )
 
-app.exception_handler(AppException)(app_exception_handler)
-app.exception_handler(RequestValidationError)(validation_exception_handler)
+async def _app_exception_handler_with_cors(request: Request, exc: AppException) -> JSONResponse:
+    response = await app_exception_handler(request, exc)
+    for k, v in _cors_headers_for_request(request).items():
+        response.headers[k] = v
+    return response
+
+
+app.exception_handler(AppException)(_app_exception_handler_with_cors)
+
+
+async def _validation_exception_handler_with_cors(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    response = await validation_exception_handler(request, exc)
+    for k, v in _cors_headers_for_request(request).items():
+        response.headers[k] = v
+    return response
+
+
+app.exception_handler(RequestValidationError)(_validation_exception_handler_with_cors)
 
 
 def _cors_headers_for_request(request: Request) -> dict:
@@ -137,10 +209,14 @@ def _cors_headers_for_request(request: Request) -> dict:
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    """Ensure CORS headers are present on 500 responses."""
+    """Ensure CORS headers are present on 500 responses and log the real error."""
+    _logger.exception("Unhandled exception: %s", exc)
+    detail = "Internal server error"
+    if settings.debug or settings.environment == "development":
+        detail = f"{type(exc).__name__}: {exc!s}"
     return JSONResponse(
         status_code=500,
-        content={"detail": "Internal server error"},
+        content={"detail": detail},
         headers=_cors_headers_for_request(request),
     )
 
@@ -148,5 +224,39 @@ app.include_router(api_router, prefix="/api/v1")
 
 
 @app.get("/health")
-async def health():
-    return {"status": "ok", "app": settings.app_name}
+async def health(request: Request):
+    db_ok = False
+    redis_ok = False
+    try:
+        async with async_session_factory() as session:
+            await session.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        _logger.warning("Health check: DB connectivity failed", exc_info=True)
+    try:
+        redis = getattr(request.app.state, "redis", None)
+        if redis is not None:
+            await redis.ping()
+            redis_ok = True
+    except Exception:
+        _logger.warning("Health check: Redis connectivity failed", exc_info=True)
+    if db_ok and redis_ok:
+        return {"status": "healthy", "app": settings.app_name, "db": "ok", "redis": "ok"}
+    return JSONResponse(
+        status_code=503,
+        content={
+            "status": "unhealthy",
+            "app": settings.app_name,
+            "db": "ok" if db_ok else "error",
+            "redis": "ok" if redis_ok else "error",
+        },
+    )
+
+
+@app.get("/metrics")
+async def metrics():
+    """Prometheus-compatible metrics placeholder. Add prometheus_client for full metrics."""
+    return Response(
+        content="# HELP app_info Application info\n# TYPE app_info gauge\napp_info{app=\"" + settings.app_name + "\"} 1\n",
+        media_type="text/plain; charset=utf-8",
+    )

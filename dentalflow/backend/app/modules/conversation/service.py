@@ -6,9 +6,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.conversation import Conversation, Message
+from app.models.client import Client
 from app.models.enums import ConversationStatus, MessageSenderType
 from app.schemas.conversation import MessageCreate, ConversationStatusUpdate
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ForbiddenError
+from app.core.deps import check_tenant_id
+from app.core.fsm import can_transition_conversation
 
 
 async def create_conversation(
@@ -41,6 +44,7 @@ async def get_conversation_by_client_channel(
             Conversation.tenant_id == tenant_id,
             Conversation.client_id == client_id,
             Conversation.channel == channel,
+            Conversation.deleted_at.is_(None),
         )
         .options(selectinload(Conversation.messages))
         .order_by(Conversation.created_at.desc())
@@ -56,10 +60,11 @@ async def list_conversations(
     channel: str | None = None,
     assigned_user_id: uuid.UUID | None = None,
     client_id: uuid.UUID | None = None,
+    branch_id: uuid.UUID | None = None,
     page: int = 1,
     size: int = 20,
 ):
-    q = select(Conversation).where(Conversation.tenant_id == tenant_id)
+    q = select(Conversation).where(Conversation.tenant_id == tenant_id, Conversation.deleted_at.is_(None))
     if status:
         q = q.where(Conversation.status == ConversationStatus(status))
     if channel:
@@ -68,6 +73,11 @@ async def list_conversations(
         q = q.where(Conversation.assigned_user_id == assigned_user_id)
     if client_id is not None:
         q = q.where(Conversation.client_id == client_id)
+    if branch_id is not None:
+        q = q.join(Client, Conversation.client_id == Client.id).where(
+            Client.tenant_id == tenant_id,
+            Client.preferred_branch_id == branch_id,
+        )
     q = q.order_by(Conversation.last_message_at.desc().nullslast()).offset((page - 1) * size).limit(size)
     r = await db.execute(q)
     return list(r.scalars().all())
@@ -78,10 +88,17 @@ async def get_conversation(
 ) -> Conversation | None:
     r = await db.execute(
         select(Conversation)
-        .where(Conversation.id == conversation_id, Conversation.tenant_id == tenant_id)
+        .where(
+            Conversation.id == conversation_id,
+            Conversation.tenant_id == tenant_id,
+            Conversation.deleted_at.is_(None),
+        )
         .options(selectinload(Conversation.messages))
     )
-    return r.scalar_one_or_none()
+    conv = r.scalar_one_or_none()
+    if conv:
+        check_tenant_id(conv.tenant_id, str(tenant_id))
+    return conv
 
 
 async def create_message(
@@ -117,8 +134,15 @@ async def update_conversation_status(
     conv = await get_conversation(db, conversation_id, tenant_id)
     if not conv:
         return None
-    conv.status = ConversationStatus(data.status)
+    new_status = ConversationStatus(data.status)
+    if not can_transition_conversation(conv.status, new_status):
+        raise ForbiddenError(
+            f"Invalid conversation transition from {conv.status.value} to {new_status.value}"
+        )
+    conv.status = new_status
     if data.assigned_user_id is not None:
         conv.assigned_user_id = data.assigned_user_id
+    if data.lost_lead_reason is not None:
+        conv.lost_lead_reason = data.lost_lead_reason
     await db.flush()
     return conv

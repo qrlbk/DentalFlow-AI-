@@ -10,8 +10,13 @@ class AppointmentCreate(BaseModel):
     branch_id: UUID
     service_id: UUID
     start_at: datetime
+    scenario_id: UUID | None = None
     idempotency_key: str | None = None
     source: str | None = None
+
+
+class AppointmentReschedule(BaseModel):
+    start_at: datetime
 
 
 class AppointmentUpdate(BaseModel):

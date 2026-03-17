@@ -1,10 +1,11 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import require_tenant_access
+from app.core.permissions import require_permission
 from app.core.audit import log as audit_log, get_client_ip
 from app.schemas.tenant import (
     TenantResponse,
@@ -19,7 +20,11 @@ from app.schemas.tenant import (
     ServiceAvailabilityCreate,
     ServiceAvailabilityResponse,
     WorkingHoursCreate,
+    WorkingHoursResponse,
     HolidayCreate,
+    ScenarioCreate,
+    ScenarioUpdate,
+    ScenarioResponse,
 )
 from app.modules.tenant.service import (
     get_tenant,
@@ -38,7 +43,14 @@ from app.modules.tenant.service import (
     add_service_availability,
     remove_service_availability,
     create_working_hours,
+    list_working_hours,
+    delete_working_hours,
     create_holiday,
+    list_scenarios,
+    get_scenario,
+    create_scenario,
+    update_scenario,
+    delete_scenario,
 )
 
 router = APIRouter()
@@ -80,6 +92,7 @@ async def create_clinic_route(
     data: ClinicCreate,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
 ):
     _user_id, tenant_id = user_id_and_tenant
     clinic = await create_clinic(db, UUID(tenant_id), data)
@@ -103,6 +116,7 @@ async def create_branch_route(
     data: BranchCreate,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
 ):
     _user_id, tenant_id = user_id_and_tenant
     branch = await create_branch(db, UUID(tenant_id), data)
@@ -125,6 +139,7 @@ async def create_doctor_route(
     data: DoctorCreate,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
 ):
     _user_id, tenant_id = user_id_and_tenant
     doctor = await create_doctor(db, UUID(tenant_id), data)
@@ -147,6 +162,7 @@ async def create_service_route(
     data: ServiceCreate,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
 ):
     _user_id, tenant_id = user_id_and_tenant
     service = await create_service(db, UUID(tenant_id), data)
@@ -182,6 +198,7 @@ async def add_service_availability_route(
     request: Request,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
 ):
     user_id, tenant_id = user_id_and_tenant
     link = await add_service_availability(db, UUID(tenant_id), data)
@@ -205,6 +222,7 @@ async def remove_service_availability_route(
     request: Request,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
 ):
     user_id, tenant_id = user_id_and_tenant
     removed = await remove_service_availability(db, UUID(tenant_id), service_id, doctor_id, branch_id)
@@ -223,15 +241,42 @@ async def remove_service_availability_route(
 
 
 # Working hours & holidays
+@router.get("/working-hours", response_model=list[WorkingHoursResponse])
+async def list_working_hours_route(
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    doctor_id: UUID | None = Query(None),
+    branch_id: UUID | None = Query(None),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    items = await list_working_hours(db, UUID(tenant_id), doctor_id=doctor_id, branch_id=branch_id)
+    return [WorkingHoursResponse.model_validate(wh) for wh in items]
+
+
 @router.post("/working-hours", status_code=status.HTTP_201_CREATED)
 async def create_working_hours_route(
     data: WorkingHoursCreate,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
 ):
     _user_id, tenant_id = user_id_and_tenant
     wh = await create_working_hours(db, UUID(tenant_id), data)
     return {"id": str(wh.id)}
+
+
+@router.delete("/working-hours/{working_hours_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_working_hours_route(
+    working_hours_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    removed = await delete_working_hours(db, UUID(tenant_id), working_hours_id)
+    if not removed:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Working hours not found")
 
 
 @router.post("/holidays", status_code=status.HTTP_201_CREATED)
@@ -239,7 +284,61 @@ async def create_holiday_route(
     data: HolidayCreate,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
 ):
     _user_id, tenant_id = user_id_and_tenant
     h = await create_holiday(db, UUID(tenant_id), data)
     return {"id": str(h.id)}
+
+
+# Booking scenarios
+@router.get("/scenarios", response_model=list[ScenarioResponse])
+async def list_scenarios_route(
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    items = await list_scenarios(db, UUID(tenant_id))
+    return [ScenarioResponse.model_validate(s) for s in items]
+
+
+@router.post("/scenarios", response_model=ScenarioResponse, status_code=status.HTTP_201_CREATED)
+async def create_scenario_route(
+    data: ScenarioCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    scenario = await create_scenario(db, UUID(tenant_id), data)
+    return ScenarioResponse.model_validate(scenario)
+
+
+@router.patch("/scenarios/{scenario_id}", response_model=ScenarioResponse)
+async def update_scenario_route(
+    scenario_id: UUID,
+    data: ScenarioUpdate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    scenario = await update_scenario(db, scenario_id, UUID(tenant_id), data)
+    if not scenario:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Scenario not found")
+    return ScenarioResponse.model_validate(scenario)
+
+
+@router.delete("/scenarios/{scenario_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_scenario_route(
+    scenario_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    removed = await delete_scenario(db, scenario_id, UUID(tenant_id))
+    if not removed:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Scenario not found")

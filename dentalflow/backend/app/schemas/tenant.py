@@ -123,6 +123,18 @@ class ServiceAvailabilityResponse(BaseModel):
         from_attributes = True
 
 
+class WorkingHoursResponse(BaseModel):
+    id: UUID
+    doctor_id: UUID | None
+    branch_id: UUID | None
+    day_of_week: int
+    start_time: time
+    end_time: time
+
+    class Config:
+        from_attributes = True
+
+
 class WorkingHoursCreate(BaseModel):
     doctor_id: UUID | None = None
     branch_id: UUID | None = None
@@ -148,3 +160,42 @@ class HolidayCreate(BaseModel):
     branch_id: UUID | None = None
     date: date
     description: str | None = None
+
+
+# Booking scenarios (multi-step flows)
+class ScenarioStepCreate(BaseModel):
+    service_id: UUID
+    step_order: int
+
+
+class ScenarioStepResponse(BaseModel):
+    id: UUID
+    scenario_id: UUID
+    service_id: UUID
+    step_order: int
+
+    class Config:
+        from_attributes = True
+
+
+class ScenarioCreate(BaseModel):
+    name: str
+    sort_order: int = 0
+    steps: list[ScenarioStepCreate]
+
+
+class ScenarioUpdate(BaseModel):
+    name: str | None = None
+    sort_order: int | None = None
+    steps: list[ScenarioStepCreate] | None = None
+
+
+class ScenarioResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    name: str
+    sort_order: int
+    steps: list[ScenarioStepResponse] = []
+
+    class Config:
+        from_attributes = True

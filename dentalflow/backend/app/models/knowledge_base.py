@@ -20,6 +20,7 @@ class KnowledgeBaseItem(Base):
     question: Mapped[str] = mapped_column(Text, nullable=False)
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     language: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="published", nullable=False)  # draft | published
     # Optional: embedding for vector search (pgvector)
     # embedding = mapped_column(Vector(1536), nullable=True)
 

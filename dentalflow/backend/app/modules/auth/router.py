@@ -1,7 +1,8 @@
 import asyncio
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Body, Depends, Request, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -10,12 +11,13 @@ from app.core.email import send_email_sync
 from app.core.security import (
     create_access_token,
     create_refresh_token,
-    decode_token,
+    decode_refresh_token,
     create_password_reset_token,
     decode_password_reset_token,
 )
 from app.core.deps import get_current_user_id, get_current_user_role
 from app.core.exceptions import UnauthorizedError
+from app.core.audit import log as audit_log, get_client_ip
 from app.schemas.auth import (
     LoginRequest,
     RegisterClinicRequest,
@@ -35,6 +37,50 @@ from app.modules.auth.service import (
 
 router = APIRouter()
 
+COOKIE_MAX_AGE_ACCESS = 60 * 60  # 1 hour
+COOKIE_MAX_AGE_REFRESH = 60 * 60 * 24 * 7  # 7 days
+COOKIE_PATH = "/"
+COOKIE_SECURE = settings.environment == "production"
+COOKIE_SAMESITE = "lax"
+
+
+def _token_response(access_token: str, refresh_token: str, role: str) -> JSONResponse:
+    content = Token(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_type="bearer",
+        expires_in=COOKIE_MAX_AGE_ACCESS,
+    ).model_dump()
+    response = JSONResponse(content=content)
+    response.set_cookie(
+        key=settings.auth_cookie_access_name,
+        value=access_token,
+        max_age=COOKIE_MAX_AGE_ACCESS,
+        path=COOKIE_PATH,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+    )
+    response.set_cookie(
+        key=settings.auth_cookie_refresh_name,
+        value=refresh_token,
+        max_age=COOKIE_MAX_AGE_REFRESH,
+        path=COOKIE_PATH,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+    )
+    response.set_cookie(
+        key=settings.auth_cookie_role_name,
+        value=role,
+        max_age=COOKIE_MAX_AGE_ACCESS,
+        path=COOKIE_PATH,
+        httponly=False,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+    )
+    return response
+
 
 @router.post("/register", response_model=Token)
 async def register(
@@ -46,46 +92,56 @@ async def register(
         subject=str(user.id),
         tenant_id=tenant.id,
         role=user.role.value,
+        branch_id=str(user.branch_id) if user.branch_id else None,
     )
     refresh_token = create_refresh_token(str(user.id))
-    return Token(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        token_type="bearer",
-        expires_in=60 * 60,
-    )
+    return _token_response(access_token, refresh_token, user.role.value)
 
 
 @router.post("/login", response_model=Token)
 async def login(
+    request: Request,
     data: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ):
     user = await authenticate_user(db, data.email, data.password)
     if not user:
         raise UnauthorizedError("Invalid email or password")
+    try:
+        await audit_log(
+            db,
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            action="user_logged_in",
+            entity_type="user",
+            entity_id=user.id,
+            ip_address=get_client_ip(request),
+        )
+    except Exception:
+        pass  # do not fail login if audit write fails
     access_token = create_access_token(
         subject=str(user.id),
         tenant_id=user.tenant_id,
         role=user.role.value,
+        branch_id=str(user.branch_id) if user.branch_id else None,
     )
     refresh_token = create_refresh_token(str(user.id))
-    return Token(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        token_type="bearer",
-        expires_in=60 * 60,
-    )
+    return _token_response(access_token, refresh_token, user.role.value)
 
 
 @router.post("/refresh", response_model=Token)
 async def refresh(
-    body: RefreshRequest,
+    request: Request,
+    body: RefreshRequest | None = Body(None),
     db: AsyncSession = Depends(get_db),
 ):
-    refresh_token = body.refresh_token
-    payload = decode_token(refresh_token)
-    if not payload or payload.get("type") != "refresh":
+    refresh_token = (body.refresh_token if body else None) or request.cookies.get(
+        settings.auth_cookie_refresh_name
+    )
+    if not refresh_token:
+        raise UnauthorizedError("Invalid refresh token")
+    payload = decode_refresh_token(refresh_token)
+    if not payload:
         raise UnauthorizedError("Invalid refresh token")
     user_id = payload.get("sub")
     if not user_id:
@@ -97,14 +153,23 @@ async def refresh(
         subject=str(user.id),
         tenant_id=user.tenant_id,
         role=user.role.value,
+        branch_id=str(user.branch_id) if user.branch_id else None,
     )
     new_refresh = create_refresh_token(str(user.id))
-    return Token(
-        access_token=access_token,
-        refresh_token=new_refresh,
-        token_type="bearer",
-        expires_in=60 * 60,
-    )
+    return _token_response(access_token, new_refresh, user.role.value)
+
+
+@router.post("/logout")
+async def logout():
+    """Clear auth cookies."""
+    response = JSONResponse(content={"message": "Logged out"})
+    for name in (
+        settings.auth_cookie_access_name,
+        settings.auth_cookie_refresh_name,
+        settings.auth_cookie_role_name,
+    ):
+        response.delete_cookie(key=name, path=COOKIE_PATH)
+    return response
 
 
 @router.post("/forgot-password")

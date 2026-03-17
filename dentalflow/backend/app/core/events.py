@@ -1,41 +1,26 @@
-from datetime import datetime, timezone
-from typing import Any
-from uuid import UUID
+"""Domain events: emit and subscribe for decoupled side effects (reminders, analytics, automations)."""
+import logging
+from typing import Any, Callable, Awaitable
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.database import AsyncSession
 
-from .config import settings
+logger = logging.getLogger(__name__)
+_handlers: list[tuple[str, Callable[..., Awaitable[None]]]] = []
 
 
-async def emit_analytics_event(
+def subscribe(event_type: str, handler: Callable[..., Awaitable[None]]) -> None:
+    _handlers.append((event_type, handler))
+
+
+async def emit_domain_event(
     db: AsyncSession,
-    tenant_id: UUID | str,
     event_type: str,
-    entity_type: str | None = None,
-    entity_id: str | UUID | None = None,
     payload: dict[str, Any] | None = None,
 ) -> None:
-    """Append an immutable analytics event. Used for dashboard and reporting."""
-    created_at = datetime.now(timezone.utc)
-    await db.execute(
-        text("""
-            INSERT INTO analytics_events (id, tenant_id, event_type, entity_type, entity_id, payload, created_at)
-            VALUES (gen_random_uuid(), :tenant_id, :event_type, :entity_type, :entity_id, :payload::jsonb, :created_at)
-        """),
-        {
-            "tenant_id": str(tenant_id),
-            "event_type": event_type,
-            "entity_type": entity_type,
-            "entity_id": str(entity_id) if entity_id else None,
-            "payload": __dump_payload(payload),
-            "created_at": created_at,
-        },
-    )
-
-
-def __dump_payload(payload: dict[str, Any] | None) -> str:
-    if not payload:
-        return "{}"
-    import json
-    return json.dumps(payload, default=str)
+    """Emit after commit; handlers run async. Call from service after db.flush/commit."""
+    for et, handler in _handlers:
+        if et == event_type:
+            try:
+                await handler(db, event_type, payload or {})
+            except Exception:
+                logger.exception("Event handler failed: %s", et)

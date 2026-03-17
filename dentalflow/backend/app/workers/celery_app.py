@@ -1,3 +1,8 @@
+"""Celery app for async tasks (reminders, followups, AI, messaging).
+
+Monitoring: run Flower with `celery -A app.workers.celery_app flower` for worker/dashboard.
+Sentry: set SENTRY_DSN in env and init sentry_sdk in main.py for error tracking.
+"""
 from celery import Celery
 
 from app.core.config import settings
@@ -12,6 +17,8 @@ celery_app = Celery(
         "app.workers.reminders",
         "app.workers.followup",
         "app.workers.analytics",
+        "app.workers.confirmation",
+        "app.workers.session_expiry",
     ],
 )
 celery_app.conf.update(
@@ -21,6 +28,11 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     task_track_started=True,
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    task_time_limit=300,
+    task_soft_time_limit=240,
+    worker_prefetch_multiplier=1,
     beat_schedule={
         "reminders-every-minute": {
             "task": "app.workers.reminders.schedule_reminders",
@@ -28,6 +40,14 @@ celery_app.conf.update(
         },
         "followups-every-5min": {
             "task": "app.workers.followup.schedule_followups",
+            "schedule": 300.0,
+        },
+        "post-visit-followups-daily": {
+            "task": "app.workers.followup.schedule_post_visit_followups",
+            "schedule": 86400.0,
+        },
+        "expire-booking-sessions-every-5min": {
+            "task": "app.workers.session_expiry.expire_stale_booking_sessions",
             "schedule": 300.0,
         },
     },

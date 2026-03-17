@@ -20,7 +20,7 @@ async def widget_init(
     body: WidgetInitRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    result = await widget_service.widget_init(db, body.tenant_slug)
+    result = await widget_service.widget_init(db, body.tenant_slug, body.session_token)
     if not result:
         raise HTTPException(status_code=404, detail="Tenant not found")
     return WidgetInitResponse(**result)

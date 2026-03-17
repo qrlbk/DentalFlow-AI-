@@ -39,13 +39,15 @@ export default function ForgotPasswordPage() {
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-sm font-medium mb-1">Эл. почта</label>
+              <label htmlFor="forgot-email" className="block text-sm font-medium mb-1">Эл. почта</label>
               <input
+                id="forgot-email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full rounded-md border border-input bg-background px-3 py-2"
                 required
+                autoComplete="email"
               />
             </div>
             {error && <p className="text-sm text-destructive">{error}</p>}

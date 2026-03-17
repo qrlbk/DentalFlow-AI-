@@ -1,7 +1,10 @@
+import uuid
 from collections.abc import AsyncGenerator
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
+from starlette.requests import Request
 
 from .config import settings
 
@@ -26,9 +29,19 @@ class Base(DeclarativeBase):
     pass
 
 
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
+async def get_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
     async with async_session_factory() as session:
         try:
+            tenant_id = getattr(request.state, "tenant_id", None)
+            if tenant_id is not None:
+                tid_str = str(tenant_id)
+                try:
+                    uuid.UUID(tid_str)
+                except (ValueError, TypeError):
+                    tid_str = ""
+                if tid_str:
+                    # SET LOCAL does not accept bound parameters in PostgreSQL; use literal.
+                    await session.execute(text(f"SET LOCAL app.current_tenant_id = '{tid_str}'"))
             yield session
             await session.commit()
         except Exception:

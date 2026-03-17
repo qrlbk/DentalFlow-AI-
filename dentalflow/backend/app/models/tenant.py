@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, time
+from datetime import date, datetime, time
 
 from sqlalchemy import Enum as SaEnum, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -25,6 +25,10 @@ class Tenant(Base):
     )
     settings: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     clinics: Mapped[list["Clinic"]] = relationship(back_populates="tenant")
 
@@ -42,6 +46,10 @@ class Clinic(Base):
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
     phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
     settings: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     tenant: Mapped["Tenant"] = relationship(back_populates="clinics")
     branches: Mapped[list["Branch"]] = relationship(
@@ -67,6 +75,10 @@ class Branch(Base):
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
     timezone: Mapped[str] = mapped_column(String(50), default="UTC", nullable=False)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     clinic: Mapped["Clinic"] = relationship(back_populates="branches")
     doctors: Mapped[list["Doctor"]] = relationship(
@@ -89,7 +101,16 @@ class Doctor(Base):
     )
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     specialization: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     branches: Mapped[list["Branch"]] = relationship(
         "Branch",
@@ -125,6 +146,11 @@ class Service(Base):
     buffer_minutes: Mapped[int] = mapped_column(default=0, nullable=False)
     price: Mapped[float | None] = mapped_column(nullable=True)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    is_standalone: Mapped[bool] = mapped_column(default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     __table_args__ = (Index("ix_services_tenant_id", "tenant_id"),)
 
@@ -147,6 +173,52 @@ class ServiceDoctorBranch(Base):
     __table_args__ = (Index("ix_service_doctor_branches_service_id", "service_id"),)
 
 
+class BookingScenario(Base):
+    """Multi-step booking flow (e.g. Consultation -> Diagnosis -> Treatment)."""
+
+    __tablename__ = "booking_scenarios"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    sort_order: Mapped[int] = mapped_column(default=0, nullable=False)
+
+    steps: Mapped[list["ScenarioStep"]] = relationship(
+        "ScenarioStep",
+        back_populates="scenario",
+        order_by="ScenarioStep.step_order",
+        cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (Index("ix_booking_scenarios_tenant_id", "tenant_id"),)
+
+
+class ScenarioStep(Base):
+    """One step in a booking scenario: service_id + order."""
+
+    __tablename__ = "scenario_steps"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    scenario_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("booking_scenarios.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    step_order: Mapped[int] = mapped_column(nullable=False)
+
+    scenario: Mapped["BookingScenario"] = relationship(back_populates="steps")
+    service: Mapped["Service"] = relationship("Service")
+
+    __table_args__ = (Index("ix_scenario_steps_scenario_id", "scenario_id"),)
+
+
 class WorkingHours(Base):
     __tablename__ = "working_hours"
 
@@ -165,6 +237,10 @@ class WorkingHours(Base):
     day_of_week: Mapped[int] = mapped_column(nullable=False)  # 0-6
     start_time: Mapped[time] = mapped_column(nullable=False)
     end_time: Mapped[time] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     __table_args__ = (Index("ix_working_hours_tenant_id", "tenant_id"),)
 
@@ -183,5 +259,9 @@ class Holiday(Base):
     )
     date: Mapped[date] = mapped_column(Date, nullable=False)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     __table_args__ = (Index("ix_holidays_tenant_id", "tenant_id"),)

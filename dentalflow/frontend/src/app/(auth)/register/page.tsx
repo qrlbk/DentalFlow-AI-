@@ -46,43 +46,51 @@ export default function RegisterPage() {
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium mb-1">Название клиники</label>
+            <label htmlFor="register-clinic" className="block text-sm font-medium mb-1">Название клиники</label>
             <input
+              id="register-clinic"
               type="text"
               value={clinicName}
               onChange={(e) => setClinicName(e.target.value)}
               className="w-full rounded-md border border-input bg-background px-3 py-2"
               required
+              autoComplete="organization"
             />
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">ФИО администратора</label>
+            <label htmlFor="register-fullname" className="block text-sm font-medium mb-1">ФИО администратора</label>
             <input
+              id="register-fullname"
               type="text"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               className="w-full rounded-md border border-input bg-background px-3 py-2"
               required
+              autoComplete="name"
             />
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">Эл. почта</label>
+            <label htmlFor="register-email" className="block text-sm font-medium mb-1">Эл. почта</label>
             <input
+              id="register-email"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full rounded-md border border-input bg-background px-3 py-2"
               required
+              autoComplete="email"
             />
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">Пароль</label>
+            <label htmlFor="register-password" className="block text-sm font-medium mb-1">Пароль</label>
             <input
+              id="register-password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full rounded-md border border-input bg-background px-3 py-2"
               required
+              autoComplete="new-password"
             />
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}

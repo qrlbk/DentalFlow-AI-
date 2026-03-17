@@ -11,6 +11,8 @@ class DashboardResponse(BaseModel):
     no_show_rate: float
     avg_first_response_time_seconds: float | None
     lost_lead_rate: float
+    slot_offer_to_confirm_rate: float | None = None
+    ai_containment_rate: float | None = None
 
 
 class AnalyticsEventCreate(BaseModel):

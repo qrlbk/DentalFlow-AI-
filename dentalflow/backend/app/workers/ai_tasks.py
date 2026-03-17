@@ -14,7 +14,7 @@ OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 
 CLASSIFY_SYSTEM = """You are a classifier for a dental clinic chatbot. Classify the visitor message and extract entities.
 Respond with a single JSON object with these exact keys:
-- intent: one of "greeting", "book_appointment", "cancel_appointment", "reschedule", "question", "complaint", "thanks", "unknown"
+- intent: one of "booking_request", "price_question", "doctor_question", "branch_question", "reschedule_request", "cancellation_request", "urgent_pain", "complaint", "repeat_contact", "unknown"
 - confidence: float 0-1
 - language: "ru" or "en" or "other"
 - extracted_entities: object with optional keys: name, phone, service, branch, date, time, doctor, urgency (all strings or null)

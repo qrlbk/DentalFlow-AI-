@@ -38,6 +38,8 @@ class Conversation(Base):
     priority: Mapped[int] = mapped_column(default=0, nullable=False)
     last_message_at: Mapped[datetime | None] = mapped_column(nullable=True)
     booking_context: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    lost_lead_reason: Mapped[str | None] = mapped_column(String(50), nullable=True)  # LostLeadReason value
     created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
