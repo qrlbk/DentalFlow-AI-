@@ -100,6 +100,13 @@ def run_followup_automation(self, automation_run_id: str, tenant_id: str):
         body = get_followup_body(automation.scenario_type, client.language)
         if _send_followup_email(client.email, body):
             run.status = "completed"
+            session.add(AnalyticsEvent(
+                tenant_id=run.tenant_id,
+                event_type="followup_sent",
+                entity_type="conversation",
+                entity_id=run.conversation_id,
+                payload={"scenario": automation.scenario_type.value, "run_id": str(run.id)},
+            ))
         else:
             run.status = "failed"
         run.completed_at = datetime.utcnow()
@@ -153,7 +160,7 @@ def _process_conversations_for_scenario(
             session.add(
                 AnalyticsEvent(
                     tenant_id=conv_locked.tenant_id,
-                    event_type="conversation_lost",
+                    event_type="lead_lost",
                     entity_type="conversation",
                     entity_id=conv_locked.id,
                     payload={"reason": "max_followup_touches", "scenario": scenario_type.value},

@@ -1,5 +1,6 @@
 import uuid
 from typing import Optional
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,6 +68,12 @@ async def authenticate_user(db: AsyncSession, email: str, password: str) -> Opti
     if not user or not verify_password(password, user.password_hash):
         return None
     if not user.is_active:
+        return None
+    now = datetime.utcnow()
+    # Ban semantics:
+    # - ban_until is null + ban_reason is set => banned forever
+    # - ban_until is set and is in the future => banned until that time
+    if user.ban_reason and (user.ban_until is None or user.ban_until > now):
         return None
     return user
 

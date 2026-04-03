@@ -27,6 +27,7 @@ from .api.v1.router import api_router
 from .core.database import async_session_factory
 
 from .core.logging_config import setup_logging
+from .core.circuit_breaker import collect_circuit_breaker_metrics
 from .core.security import decode_token
 import logging as _logging
 
@@ -74,8 +75,24 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
                 pass
 
 
+def _init_sentry():
+    if settings.sentry_dsn:
+        try:
+            import sentry_sdk
+            sentry_sdk.init(
+                dsn=settings.sentry_dsn,
+                environment=settings.environment,
+                traces_sample_rate=0.1,
+                send_default_pii=False,
+            )
+            _logger.info("Sentry initialized (env=%s)", settings.environment)
+        except ImportError:
+            _logger.warning("sentry_sdk not installed — skipping Sentry init")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _init_sentry()
     redis = await init_redis(settings.redis_url)
     app.state.redis = redis
     yield
@@ -255,8 +272,10 @@ async def health(request: Request):
 
 @app.get("/metrics")
 async def metrics():
-    """Prometheus-compatible metrics placeholder. Add prometheus_client for full metrics."""
-    return Response(
-        content="# HELP app_info Application info\n# TYPE app_info gauge\napp_info{app=\"" + settings.app_name + "\"} 1\n",
-        media_type="text/plain; charset=utf-8",
-    )
+    """Prometheus-compatible metrics."""
+    from prometheus_client import REGISTRY, generate_latest, CONTENT_TYPE_LATEST
+
+    # Ensure circuit breaker metrics are collected on each scrape
+    collect_circuit_breaker_metrics()
+    output = generate_latest(REGISTRY)
+    return Response(content=output, media_type=CONTENT_TYPE_LATEST)

@@ -61,9 +61,11 @@ async def list_conversations(
     assigned_user_id: uuid.UUID | None = None,
     client_id: uuid.UUID | None = None,
     branch_id: uuid.UUID | None = None,
+    search: str | None = None,
     page: int = 1,
     size: int = 20,
 ):
+    from app.models.conversation import Message as Msg
     q = select(Conversation).where(Conversation.tenant_id == tenant_id, Conversation.deleted_at.is_(None))
     if status:
         q = q.where(Conversation.status == ConversationStatus(status))
@@ -78,6 +80,22 @@ async def list_conversations(
             Client.tenant_id == tenant_id,
             Client.preferred_branch_id == branch_id,
         )
+    if search:
+        from sqlalchemy import or_, exists
+        term = f"%{search}%"
+        msg_match = exists().where(
+            Msg.conversation_id == Conversation.id,
+            Msg.text.ilike(term),
+        )
+        client_match = exists().where(
+            Client.id == Conversation.client_id,
+            or_(
+                Client.full_name.ilike(term),
+                Client.phone.ilike(term),
+                Client.email.ilike(term),
+            ),
+        )
+        q = q.where(or_(msg_match, client_match))
     q = q.order_by(Conversation.last_message_at.desc().nullslast()).offset((page - 1) * size).limit(size)
     r = await db.execute(q)
     return list(r.scalars().all())

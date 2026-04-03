@@ -9,6 +9,9 @@ from .automation import Automation, AutomationRun
 from .ai_models import AIRun, AISummary
 from .analytics import AnalyticsEvent
 from .integration import Integration
+from .integration_job import IntegrationJob
+from .dead_letter_job import DeadLetterJob
+from .integration_raw_event import IntegrationRawEvent
 from .audit import AuditLog
 from .knowledge_base import KnowledgeBaseItem
 from .booking_session import BookingSession, BookingSessionSlot
@@ -39,6 +42,9 @@ __all__ = [
     "AISummary",
     "AnalyticsEvent",
     "Integration",
+    "IntegrationJob",
+    "DeadLetterJob",
+    "IntegrationRawEvent",
     "AuditLog",
     "KnowledgeBaseItem",
     "BookingSession",

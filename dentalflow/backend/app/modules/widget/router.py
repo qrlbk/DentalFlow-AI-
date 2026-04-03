@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,19 @@ async def widget_init(
     db: AsyncSession = Depends(get_db),
 ):
     result = await widget_service.widget_init(db, body.tenant_slug, body.session_token)
+    if not result:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    return WidgetInitResponse(**result)
+
+
+@router.get("/init", response_model=WidgetInitResponse)
+async def widget_init_get(
+    tenant_slug: str = Query(...),
+    session_token: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    # Support GET to avoid 405 when clients/prefetchers hit this endpoint directly.
+    result = await widget_service.widget_init(db, tenant_slug, session_token)
     if not result:
         raise HTTPException(status_code=404, detail="Tenant not found")
     return WidgetInitResponse(**result)

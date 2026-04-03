@@ -23,10 +23,27 @@ def _get_client_ip(request) -> str:
 def _endpoint_group(path: str) -> str:
     if path in ("/health", "/metrics"):
         return "health"
+    if path in (
+        "/api/v1/auth/login",
+        "/api/v1/auth/register",
+        "/api/v1/auth/forgot-password",
+        "/api/v1/auth/reset-password",
+    ):
+        # Stricter limits only for brute-force sensitive auth endpoints.
+        return "auth_sensitive"
     if path.startswith("/api/v1/auth"):
-        return "auth"
+        # Keep other auth endpoints (refresh/me/logout) on the default bucket.
+        return "default"
     if path == "/api/v1/widget/init":
         return "widget"
+    if path.startswith("/api/v1/integration/webhook/whatsapp"):
+        return "integration_webhook"
+    if path.startswith("/api/v1/integrations/webhook/"):
+        return "integration_webhook"
+    if path.startswith("/api/v1/integrations/whatsapp-web/"):
+        return "integration_webhook"
+    if path.startswith("/api/v1/integration/email/inbound"):
+        return "integration_webhook"
     return "default"
 
 
@@ -37,10 +54,15 @@ def get_rate_limit_config(path: str) -> Optional[Tuple[int, int]]:
     group = _endpoint_group(path)
     if group == "health":
         return None
-    if group == "auth":
+    if group == "auth_sensitive":
         return (settings.rate_limit_auth_requests, settings.rate_limit_auth_window_seconds)
     if group == "widget":
         return (settings.rate_limit_widget_requests, settings.rate_limit_widget_window_seconds)
+    if group == "integration_webhook":
+        return (
+            settings.rate_limit_integration_webhook_requests,
+            settings.rate_limit_integration_webhook_window_seconds,
+        )
     return (settings.rate_limit_requests, settings.rate_limit_window_seconds)
 
 

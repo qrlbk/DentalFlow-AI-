@@ -15,12 +15,18 @@ export default function WidgetPage() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const normalizeSenderType = (s: string): WidgetMessage["sender_type"] => {
+    if (s === "client" || s === "ai" || s === "human") return s;
+    // Backend might evolve; keep the widget functional with a safe fallback.
+    return "human";
+  };
+
   const loadMessages = useCallback(async (token: string) => {
     try {
       const data = await widgetApi.getMessages(token);
       setMessages((data.messages || []).map((m) => ({
         id: m.id,
-        sender_type: m.sender_type,
+        sender_type: normalizeSenderType(m.sender_type),
         text: m.text,
         created_at: m.created_at,
       })));
@@ -64,13 +70,14 @@ export default function WidgetPage() {
             created_at: new Date().toISOString(),
           },
         ]);
-        if (data.ai_response) {
+        const aiResponse = data.ai_response;
+        if (typeof aiResponse === "string" && aiResponse) {
           setMessages((prev) => [
             ...prev,
             {
               id: `ai-${Date.now()}`,
               sender_type: "ai",
-              text: data.ai_response,
+              text: aiResponse,
               created_at: new Date().toISOString(),
             },
           ]);

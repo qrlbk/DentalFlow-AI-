@@ -18,7 +18,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -31,27 +31,64 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8000:8000"
+    env_file:
+      - ./backend/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/dentalflow
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       JWT_SECRET_KEY: change-me-in-production
-      CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
+      CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000","http://192.168.49.65:3000"]'
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
 
-  celery-worker:
+  celery-worker-inbound:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    command: celery -A app.workers.celery_app worker --loglevel=info
+    command: celery -A app.workers.celery_app worker --pool=solo --loglevel=info -Q inbound_webhooks,inbound_processing
+    env_file:
+      - ./backend/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/dentalflow
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
+      JWT_SECRET_KEY: change-me-in-production
+    depends_on:
+      - backend
+      - redis
+
+  celery-worker-outbound:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: celery -A app.workers.celery_app worker --loglevel=info -Q outbound_sending,outbound_retry
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/dentalflow
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      JWT_SECRET_KEY: change-me-in-production
+    depends_on:
+      - backend
+      - redis
+
+  celery-worker-heavy:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: celery -A app.workers.celery_app worker --pool=solo --loglevel=info -Q heavy_ai_jobs
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/dentalflow
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      JWT_SECRET_KEY: change-me-in-production
     depends_on:
       - backend
       - redis
@@ -61,23 +98,65 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     command: celery -A app.workers.celery_app beat --loglevel=info
+    env_file:
+      - ./backend/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/dentalflow
+      REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
+      JWT_SECRET_KEY: change-me-in-production
     depends_on:
-      - celery-worker
+      - celery-worker-inbound
+      - celery-worker-outbound
+      - celery-worker-heavy
       - redis
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://192.168.49.65:8000/api/v1
     ports:
       - "3000:3000"
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+      NEXT_PUBLIC_API_URL: http://192.168.49.65:8000/api/v1
+    depends_on:
+      - backend
+
+  # Quick public HTTPS for Telegram webhooks. Start with: docker compose --profile tunnel up -d
+  # Copy the printed https://....trycloudflare.com into backend/.env as BACKEND_PUBLIC_URL, then re-save + enable Telegram in Settings.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles:
+      - tunnel
+    command: tunnel --no-autoupdate --protocol http2 --url http://host.docker.internal:8000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - backend
+
+  # Unofficial WhatsApp Web (Baileys) for local testing. Start: docker compose --profile wa-web up -d whatsapp-web-bridge
+  # Open http://localhost:3001/qr — secrets + phone_number_id load from backend (see WHATSAPP_WEB_BRIDGE_SETUP_TOKEN in backend/.env).
+  whatsapp-web-bridge:
+    profiles:
+      - wa-web
+    build:
+      context: ./whatsapp-web-bridge
+      dockerfile: Dockerfile
+    ports:
+      - "3001:3001"
+    env_file:
+      - ./backend/.env
+    environment:
+      BACKEND_URL: http://backend:8000
+      PORT: "3001"
+      AUTH_DIR: /data/auth
+    volumes:
+      - wa_web_auth:/data/auth
     depends_on:
       - backend
 
 volumes:
   pgdata:
+  wa_web_auth:

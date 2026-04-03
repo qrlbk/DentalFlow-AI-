@@ -21,6 +21,14 @@ class Integration(Base):
     config: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str | None] = mapped_column(String(50), nullable=True)
     last_sync_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    last_error: Mapped[str | None] = mapped_column(nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    last_inbound_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    last_outbound_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    webhook_status: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    webhook_verified_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    encryption_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    key_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow

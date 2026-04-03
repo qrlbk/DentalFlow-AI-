@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Request, status
@@ -84,10 +85,23 @@ def _token_response(access_token: str, refresh_token: str, role: str) -> JSONRes
 
 @router.post("/register", response_model=Token)
 async def register(
+    request: Request,
     data: RegisterClinicRequest,
     db: AsyncSession = Depends(get_db),
 ):
     user, tenant = await register_clinic(db, data)
+    try:
+        await audit_log(
+            db,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            action="clinic_registered",
+            entity_type="tenant",
+            entity_id=tenant.id,
+            ip_address=get_client_ip(request),
+        )
+    except Exception:
+        pass
     access_token = create_access_token(
         subject=str(user.id),
         tenant_id=tenant.id,
@@ -149,6 +163,9 @@ async def refresh(
     user = await get_user_by_id(db, UUID(user_id))
     if not user or not user.is_active:
         raise UnauthorizedError("User not found or inactive")
+    now = datetime.utcnow()
+    if user.ban_reason and (user.ban_until is None or user.ban_until > now):
+        raise UnauthorizedError("User is banned")
     access_token = create_access_token(
         subject=str(user.id),
         tenant_id=user.tenant_id,
@@ -218,4 +235,6 @@ async def me(
         tenant_id=user.tenant_id,
         branch_id=user.branch_id,
         is_active=user.is_active,
+        ban_until=user.ban_until,
+        ban_reason=user.ban_reason,
     )

@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AppointmentCreate(BaseModel):
@@ -17,6 +17,10 @@ class AppointmentCreate(BaseModel):
 
 class AppointmentReschedule(BaseModel):
     start_at: datetime
+
+
+class AppointmentCancel(BaseModel):
+    reason: str = Field(min_length=3, max_length=1000)
 
 
 class AppointmentUpdate(BaseModel):
@@ -36,6 +40,7 @@ class AppointmentResponse(BaseModel):
     end_at: datetime
     status: str
     source: str | None
+    cancellation_reason: str | None
     created_by: UUID | None
     created_at: datetime
 

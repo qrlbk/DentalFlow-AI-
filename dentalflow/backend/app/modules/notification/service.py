@@ -25,10 +25,14 @@ async def create_reminder(
 
 
 async def send_notification_whatsapp(to_phone: str, body: str) -> bool:
-    # Stub: integrate with WhatsApp API (Twilio/360dialog)
-    return True
+    from app.workers.messaging import send_whatsapp_message
+    try:
+        send_whatsapp_message.delay(to_phone, body, "")
+        return True
+    except Exception:
+        return False
 
 
 async def send_notification_email(to_email: str, subject: str, body: str) -> bool:
-    # Stub: integrate with SMTP
-    return True
+    from app.core.email import send_email_sync
+    return send_email_sync(to_email, subject, body)

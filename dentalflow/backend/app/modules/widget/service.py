@@ -1,4 +1,5 @@
 import time
+import re
 import uuid
 from datetime import datetime, timedelta
 
@@ -36,10 +37,12 @@ from app.modules.ai.guardrails import apply_guardrails
 from app.core.exceptions import ConflictError
 from app.modules.scheduling.service import create_appointment, get_available_slots
 from app.modules.booking_session.service import (
-    create_booking_session,
     get_active_booking_session,
-    get_slot_by_rank,
-    mark_session_appointment_created,
+)
+from app.modules.booking_flow.service import (
+    create_appointment_from_booking_session,
+    offer_slots_and_save_context,
+    parse_slot_confirmation,
 )
 from app.modules.ai.context import build_ai_context
 from app.core.audit import log as audit_log
@@ -77,6 +80,19 @@ def _parse_slot_confirmation(text: str, max_index: int) -> int | None:
         if 1 <= idx <= max_index:
             return idx - 1
     return None
+
+
+def _looks_like_new_date_request(text: str) -> bool:
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    if any(k in t for k in ("сегодня", "завтра", "послезавтра")):
+        return True
+    if re.search(r"\d{1,2}:\d{2}", t):
+        return True
+    if re.search(r"\d{1,2}\.\d{1,2}(?:\.\d{4})?", t):
+        return True
+    return any(k in t for k in ("апрел", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек", "январ", "фев", "март"))
 
 
 async def _offer_slots_and_save_context(
@@ -147,12 +163,12 @@ async def _offer_slots_and_save_context(
         offered_by=BookingOfferedBy.AI,
     )
     await db.flush()
-    await emit_event(db, tenant_id, "booking_slots_offered", "conversation", conv.id, {"slots_count": len(slots)})
+    await emit_event(db, tenant_id, "slot_offered", "conversation", conv.id, {"slots_count": len(slots)})
     await audit_log(
         db,
         tenant_id=tenant_id,
         user_id=None,
-        action="booking_slots_offered",
+        action="slot_offered",
         entity_type="conversation",
         entity_id=conv.id,
         new_value={"slots_count": len(slots), "service_id": str(service_id), "doctor_id": str(doctor_id), "branch_id": str(branch_id)},
@@ -389,11 +405,11 @@ async def widget_send_message(
         turn_instruction: str | None = None
         active_session = await get_active_booking_session(db, conv.id, tenant_id)
         if active_session and active_session.slots:
-            slot_index = _parse_slot_confirmation(text, len(active_session.slots))
+            slot_index = parse_slot_confirmation(text, len(active_session.slots))
             if slot_index is not None:
                 idempotency_key = f"widget:{conv.id}:{client_msg.id}"
-                created = await _create_appointment_from_booking_session(
-                    db, tenant_id, client_id, idempotency_key, active_session, slot_index
+                created, booked_start_at = await create_appointment_from_booking_session(
+                    db, tenant_id, client_id, idempotency_key, active_session, slot_index, source="web_widget"
                 )
                 if created:
                     conv.status = ConversationStatus.SCHEDULED
@@ -409,27 +425,63 @@ async def widget_send_message(
                     new_value={"created": created, "slot_index": slot_index, "client_id": str(client_id)},
                     ip_address=None,
                 )
-                turn_instruction = "Клиент только что подтвердил слот. Запись успешно создана. Напиши короткое дружелюбное подтверждение на его языке." if created else "Клиент выбрал слот, но он уже занят. Вежливо попроси выбрать другой номер из списка выше."
+                if created:
+                    ai_response = (
+                        f"Готово! Записал(а) вас на {booked_start_at.strftime('%d.%m.%Y %H:%M')}. "
+                        "Если нужно, могу сразу подобрать другое время."
+                    )
+                else:
+                    refreshed_reply, _slots = await offer_slots_and_save_context(
+                        db,
+                        conv,
+                        tenant_id,
+                        client_id,
+                        preferred_text=None,
+                        source_message_id=client_msg.id,
+                        offered_by=BookingOfferedBy.AI,
+                    )
+                    ai_response = "К сожалению, этот слот уже заняли. " + (
+                        refreshed_reply or "Выберите, пожалуйста, другой доступный слот."
+                    )
             else:
-                turn_instruction = f"Клиент должен выбрать слот по номеру (1–{len(active_session.slots)}) или написать «подтверждаю» для первого. Напомни ему одним коротким сообщением."
+                if _looks_like_new_date_request(text):
+                    refreshed_reply, _slots = await offer_slots_and_save_context(
+                        db,
+                        conv,
+                        tenant_id,
+                        client_id,
+                        preferred_text=text,
+                        source_message_id=client_msg.id,
+                        offered_by=BookingOfferedBy.AI,
+                    )
+                    ai_response = refreshed_reply or "Проверил(а) доступность. Выберите, пожалуйста, подходящий слот по номеру."
+                else:
+                    turn_instruction = f"Клиент должен выбрать слот по номеру (1–{len(active_session.slots)}) или написать «подтверждаю» для первого. Напомни ему одним коротким сообщением."
         elif classification.intent == "booking_request" and classification.confidence >= 0.7:
-            reply_text, slots = await _offer_slots_and_save_context(db, conv, tenant_id, client_id, source_message_id=client_msg.id)
+            reply_text, slots = await offer_slots_and_save_context(
+                db,
+                conv,
+                tenant_id,
+                client_id,
+                preferred_text=text,
+                source_message_id=client_msg.id,
+                offered_by=BookingOfferedBy.AI,
+            )
             if slots:
-                slots_desc = " ".join(
-                    f"{i}) {s.start_at.strftime('%d.%m.%Y %H:%M')}" for i, s in enumerate(slots, 1)
-                )
-                turn_instruction = f"Предложи клиенту эти слоты и попроси подтвердить номер (1–{len(slots)}) или «подтверждаю» для первого. Слоты: {slots_desc}."
+                # Slot list must remain deterministic to avoid hallucinated dates/times.
+                ai_response = reply_text
             else:
-                turn_instruction = reply_text or "Ответь клиенту по контексту (запись пока недоступна или нужна другая помощь)."
+                turn_instruction = "Ответь клиенту по контексту (запись пока недоступна или нужна другая помощь)."
         elif classification.suggested_response and classification.confidence >= 0.7:
             turn_instruction = f"Продолжи диалог естественно. Уместный ответ в духе: «{classification.suggested_response[:200]}». Можешь перефразировать своими словами."
         else:
             turn_instruction = "Продолжи диалог естественно: ответь на сообщение клиента, помоги с записью или информацией о клинике."
-        ai_response = await widget_agent_reply(
-            chat_messages,
-            turn_instruction=turn_instruction,
-            tenant_knowledge=tenant_context,
-        )
+        if not ai_response:
+            ai_response = await widget_agent_reply(
+                chat_messages,
+                turn_instruction=turn_instruction,
+                tenant_knowledge=tenant_context,
+            )
         if not ai_response:
             ai_response = "Уточните, пожалуйста, ваш вопрос — и я постараюсь помочь с записью или информацией о клинике."
         if ai_response is not None:

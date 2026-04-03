@@ -12,10 +12,13 @@ from app.schemas.tenant import (
     ClinicCreate,
     ClinicResponse,
     BranchCreate,
+    BranchUpdate,
     BranchResponse,
     DoctorCreate,
+    DoctorUpdate,
     DoctorResponse,
     ServiceCreate,
+    ServiceUpdate,
     ServiceResponse,
     ServiceAvailabilityCreate,
     ServiceAvailabilityResponse,
@@ -25,6 +28,8 @@ from app.schemas.tenant import (
     ScenarioCreate,
     ScenarioUpdate,
     ScenarioResponse,
+    ScheduleTemplateCreate,
+    ScheduleTemplateResponse,
 )
 from app.modules.tenant.service import (
     get_tenant,
@@ -34,11 +39,17 @@ from app.modules.tenant.service import (
     list_branches,
     create_branch,
     get_branch,
+    update_branch,
+    delete_branch,
     list_doctors,
     create_doctor,
     get_doctor,
+    update_doctor,
+    delete_doctor,
     list_services,
     create_service,
+    update_service,
+    delete_service,
     list_service_availability,
     add_service_availability,
     remove_service_availability,
@@ -51,6 +62,9 @@ from app.modules.tenant.service import (
     create_scenario,
     update_scenario,
     delete_scenario,
+    list_schedule_templates,
+    create_schedule_template,
+    delete_schedule_template,
 )
 
 router = APIRouter()
@@ -123,6 +137,43 @@ async def create_branch_route(
     return BranchResponse.model_validate(branch)
 
 
+@router.patch("/branches/{branch_id}", response_model=BranchResponse)
+async def update_branch_route(
+    branch_id: UUID,
+    data: BranchUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    user_id, tenant_id = user_id_and_tenant
+    branch = await update_branch(
+        db, branch_id, UUID(tenant_id),
+        name=data.name, address=data.address, timezone=data.timezone, is_active=data.is_active,
+    )
+    if not branch:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Branch not found")
+    await audit_log(db, tenant_id=UUID(tenant_id), user_id=UUID(user_id), action="branch.update", entity_type="branch", entity_id=branch_id, ip_address=get_client_ip(request))
+    return BranchResponse.model_validate(branch)
+
+
+@router.delete("/branches/{branch_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_branch_route(
+    branch_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    user_id, tenant_id = user_id_and_tenant
+    removed = await delete_branch(db, branch_id, UUID(tenant_id))
+    if not removed:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Branch not found")
+    await audit_log(db, tenant_id=UUID(tenant_id), user_id=UUID(user_id), action="branch.delete", entity_type="branch", entity_id=branch_id, ip_address=get_client_ip(request))
+
+
 # Doctors
 @router.get("/doctors", response_model=list[DoctorResponse])
 async def list_doctors_route(
@@ -146,6 +197,43 @@ async def create_doctor_route(
     return DoctorResponse.model_validate(doctor)
 
 
+@router.patch("/doctors/{doctor_id}", response_model=DoctorResponse)
+async def update_doctor_route(
+    doctor_id: UUID,
+    data: DoctorUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    user_id, tenant_id = user_id_and_tenant
+    doctor = await update_doctor(
+        db, doctor_id, UUID(tenant_id),
+        full_name=data.full_name, specialization=data.specialization, is_active=data.is_active,
+    )
+    if not doctor:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Doctor not found")
+    await audit_log(db, tenant_id=UUID(tenant_id), user_id=UUID(user_id), action="doctor.update", entity_type="doctor", entity_id=doctor_id, ip_address=get_client_ip(request))
+    return DoctorResponse.model_validate(doctor)
+
+
+@router.delete("/doctors/{doctor_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_doctor_route(
+    doctor_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    user_id, tenant_id = user_id_and_tenant
+    removed = await delete_doctor(db, doctor_id, UUID(tenant_id))
+    if not removed:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Doctor not found")
+    await audit_log(db, tenant_id=UUID(tenant_id), user_id=UUID(user_id), action="doctor.delete", entity_type="doctor", entity_id=doctor_id, ip_address=get_client_ip(request))
+
+
 # Services
 @router.get("/services", response_model=list[ServiceResponse])
 async def list_services_route(
@@ -167,6 +255,43 @@ async def create_service_route(
     _user_id, tenant_id = user_id_and_tenant
     service = await create_service(db, UUID(tenant_id), data)
     return ServiceResponse.model_validate(service)
+
+
+@router.patch("/services/{service_id}", response_model=ServiceResponse)
+async def update_service_route(
+    service_id: UUID,
+    data: ServiceUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    user_id, tenant_id = user_id_and_tenant
+    service = await update_service(
+        db, service_id, UUID(tenant_id),
+        name=data.name, duration_minutes=data.duration_minutes, buffer_minutes=data.buffer_minutes, price=data.price, is_active=data.is_active,
+    )
+    if not service:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Service not found")
+    await audit_log(db, tenant_id=UUID(tenant_id), user_id=UUID(user_id), action="service.update", entity_type="service", entity_id=service_id, ip_address=get_client_ip(request))
+    return ServiceResponse.model_validate(service)
+
+
+@router.delete("/services/{service_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_service_route(
+    service_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    user_id, tenant_id = user_id_and_tenant
+    removed = await delete_service(db, service_id, UUID(tenant_id))
+    if not removed:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Service not found")
+    await audit_log(db, tenant_id=UUID(tenant_id), user_id=UUID(user_id), action="service.delete", entity_type="service", entity_id=service_id, ip_address=get_client_ip(request))
 
 
 # Service availability (service–doctor–branch)
@@ -342,3 +467,42 @@ async def delete_scenario_route(
     if not removed:
         from app.core.exceptions import NotFoundError
         raise NotFoundError("Scenario not found")
+
+
+# --- Schedule Templates ---
+
+
+@router.get("/schedule-templates", response_model=list[ScheduleTemplateResponse])
+async def list_schedule_templates_route(
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    items = await list_schedule_templates(db, UUID(tenant_id))
+    return [ScheduleTemplateResponse.model_validate(t) for t in items]
+
+
+@router.post("/schedule-templates", response_model=ScheduleTemplateResponse, status_code=status.HTTP_201_CREATED)
+async def create_schedule_template_route(
+    data: ScheduleTemplateCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    tpl = await create_schedule_template(db, UUID(tenant_id), data)
+    return ScheduleTemplateResponse.model_validate(tpl)
+
+
+@router.delete("/schedule-templates/{template_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_schedule_template_route(
+    template_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    removed = await delete_schedule_template(db, template_id, UUID(tenant_id))
+    if not removed:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Schedule template not found")

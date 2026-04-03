@@ -94,6 +94,8 @@ celery -A app.workers.celery_app beat --loglevel=info
 - `POST /api/v1/integrations/webhook/whatsapp` — WhatsApp webhook
 - `GET /api/v1/admin/tenants`, `GET /api/v1/admin/health` — superadmin (superadmin role required)
 
+Создание учётной записи владельца и правила доступа см. **[docs/OWNER_ADMIN.md](docs/OWNER_ADMIN.md)**.
+
 ## MVP scope
 
 - Multi-tenant auth and RBAC (Owner, Admin, Senior Admin, Doctor, Superadmin)

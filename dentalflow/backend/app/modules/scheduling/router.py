@@ -8,7 +8,13 @@ from app.core.database import get_db
 from app.core.deps import require_tenant_access, get_current_user_branch_id
 from app.core.permissions import require_permission
 from app.core.audit import log as audit_log, get_client_ip
-from app.schemas.scheduling import AppointmentCreate, AppointmentReschedule, AppointmentResponse, SlotResponse
+from app.schemas.scheduling import (
+    AppointmentCancel,
+    AppointmentCreate,
+    AppointmentReschedule,
+    AppointmentResponse,
+    SlotResponse,
+)
 from app.modules.scheduling.service import (
     get_available_slots,
     create_appointment,
@@ -150,6 +156,7 @@ async def reschedule_appointment_route(
 @router.patch("/{appointment_id}/cancel", response_model=AppointmentResponse)
 async def cancel_appointment_route(
     appointment_id: UUID,
+    data: AppointmentCancel,
     request: Request,
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
@@ -157,7 +164,7 @@ async def cancel_appointment_route(
 ):
     user_id, tenant_id = user_id_and_tenant
     existing = await get_appointment(db, appointment_id, tenant_id)
-    appt = await cancel_appointment(db, appointment_id, tenant_id)
+    appt = await cancel_appointment(db, appointment_id, tenant_id, data.reason)
     if not appt:
         raise NotFoundError("Appointment not found")
     runs = await create_runs_for_cancelled_appointment(db, UUID(tenant_id), appt.client_id)

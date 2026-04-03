@@ -1,21 +1,27 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuthStore } from "@/stores/authStore";
 import { authApi } from "@/lib/api";
+import { useConversations } from "@/hooks/useConversations";
 import { Menu } from "lucide-react";
 
-function NavLink({ href, children }: { href: string; children: React.ReactNode }) {
+function NavLink({ href, children, badge }: { href: string; children: React.ReactNode; badge?: number }) {
   const pathname = usePathname();
   const active = pathname === href || pathname.startsWith(href + "/");
   return (
     <Link
       href={href}
-      className={`rounded px-3 py-2 hover:bg-accent ${active ? "bg-accent font-medium" : ""}`}
+      className={`rounded-xl px-3 py-2.5 text-sm hover:bg-accent/80 flex items-center justify-between transition-colors ${active ? "bg-accent font-medium text-foreground shadow-sm" : "text-muted-foreground"}`}
     >
-      {children}
+      <span>{children}</span>
+      {badge != null && badge > 0 && (
+        <span className="ml-2 bg-red-500 text-white text-xs rounded-full px-1.5 py-0.5 min-w-[1.25rem] text-center leading-none">
+          {badge > 99 ? "99+" : badge}
+        </span>
+      )}
     </Link>
   );
 }
@@ -28,6 +34,19 @@ export default function DashboardLayout({
   const router = useRouter();
   const logout = useAuthStore((s) => s.logout);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [isSuperadmin, setIsSuperadmin] = useState(false);
+  const { data: newConversations = [] } = useConversations(
+    { status: "new", size: 100 },
+    { enabled: true }
+  );
+  const newLeadCount = newConversations.length;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const match = document.cookie.match(/(?:^|;\s*)dentalflow_role=([^;]+)/);
+    const role = match ? decodeURIComponent(match[1]) : "";
+    setIsSuperadmin(role === "superadmin");
+  }, []);
 
   async function handleLogout() {
     logout();
@@ -40,7 +59,7 @@ export default function DashboardLayout({
   }
 
   return (
-    <div className="flex min-h-screen">
+    <div className="flex min-h-screen bg-background">
       {/* Mobile overlay when sidebar open */}
       <button
         type="button"
@@ -51,23 +70,28 @@ export default function DashboardLayout({
       />
       <aside
         className={`
-          fixed md:static inset-y-0 left-0 z-50 w-56 border-r bg-card p-4 flex flex-col gap-2
+          fixed md:static inset-y-0 left-0 z-50 w-60 border-r border-border/80 bg-card p-4 flex flex-col gap-2
+          shadow-soft md:shadow-none
           transform transition-transform duration-200 ease-out
           md:transform-none md:translate-x-0
           ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}
         `}
       >
-        <Link href="/dashboard" className="font-semibold text-lg" onClick={() => setSidebarOpen(false)}>
+        <Link
+          href="/dashboard"
+          className="font-semibold text-lg tracking-tight text-foreground"
+          onClick={() => setSidebarOpen(false)}
+        >
           DentalFlow AI
         </Link>
         <nav className="flex flex-col gap-1 mt-4">
           <NavLink href="/dashboard">Дашборд</NavLink>
-          <NavLink href="/inbox">Инбокс</NavLink>
+          <NavLink href="/inbox" badge={newLeadCount}>Инбокс</NavLink>
           <NavLink href="/clients">Клиенты</NavLink>
           <NavLink href="/appointments">Записи</NavLink>
           <NavLink href="/chat">Тестовый чат</NavLink>
           <NavLink href="/settings">Настройки</NavLink>
-          <NavLink href="/admin">Админ</NavLink>
+          {isSuperadmin && <NavLink href="/admin">Админ</NavLink>}
         </nav>
         <div className="mt-auto pt-4 border-t">
           <button
@@ -91,7 +115,7 @@ export default function DashboardLayout({
           </button>
           <span className="font-semibold">DentalFlow AI</span>
         </header>
-        <main className="flex-1 p-4 md:p-6 overflow-auto">{children}</main>
+        <main className="flex-1 p-4 md:p-8 overflow-auto max-w-[1600px] w-full mx-auto">{children}</main>
       </div>
     </div>
   );

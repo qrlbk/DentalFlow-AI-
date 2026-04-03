@@ -83,6 +83,16 @@ class Settings(BaseSettings):
     whatsapp_api_token: str = ""
     whatsapp_phone_number_id: str = ""
     whatsapp_app_secret: str = ""  # For X-Hub-Signature-256 verification
+    whatsapp_verify_token: str = ""  # For Meta webhook URL verification challenge
+
+    # WhatsApp Web (Baileys bridge) — unofficial, for local/testing only
+    whatsapp_web_bridge_url: str = ""  # e.g. http://whatsapp-web-bridge:3001
+    whatsapp_web_bridge_secret: str = ""  # X-Bridge-Secret for POST /send on bridge
+    whatsapp_web_inbound_secret: str = ""  # X-WhatsApp-Web-Secret from bridge -> backend
+    # Must match `phone_number_id` in active tenant WhatsApp integration (for tenant routing)
+    whatsapp_web_phone_number_id: str = ""
+    # Bridge calls GET /integrations/whatsapp-web/bridge-config with X-WhatsApp-Web-Setup to fetch secrets + pid
+    whatsapp_web_bridge_setup_token: str = ""
 
     # Email inbound webhook auth (Bearer token or leave empty to skip in dev)
     email_inbound_webhook_secret: str = ""
@@ -110,8 +120,30 @@ class Settings(BaseSettings):
     # Comma-separated IPs/CIDRs for trusted proxies (x-forwarded-for); empty = use request.client.host only
     trusted_proxies: str = ""
 
+    # Observability
+    sentry_dsn: str = ""
+
+    # Circuit breaker (fail-fast on flaky providers)
+    circuit_breaker_failure_threshold: int = 5
+    circuit_breaker_open_seconds: int = 60
+    # Integrations crypto
+    integration_crypto_key: str = ""
+    integration_crypto_key_id: str = "k1"
+
+    # Integration job reaper
+    integration_job_stuck_seconds: int = 600
+    integration_job_reaper_interval_seconds: int = 60
+
+    # Abuse protection (integration webhook endpoints)
+    rate_limit_integration_webhook_requests: int = 60
+    rate_limit_integration_webhook_window_seconds: int = 60
+    integration_webhook_max_jobs_per_request: int = 20
+    integration_webhook_max_status_updates_per_request: int = 200
+
     # Frontend URL (for password reset link, etc.)
     frontend_url: str = "http://localhost:3000"
+    # Public backend URL for provider webhooks (must be internet-accessible in production)
+    backend_public_url: str = "http://localhost:8000"
 
     # Auth cookie names (for httpOnly cookie-based auth)
     auth_cookie_access_name: str = "dentalflow_access_token"

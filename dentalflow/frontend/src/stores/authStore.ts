@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
 
 interface AuthState {
   accessToken: string | null;
@@ -7,9 +8,20 @@ interface AuthState {
   logout: () => void;
 }
 
-export const useAuthStore = create<AuthState>()((set) => ({
-  accessToken: null,
-  refreshToken: null,
-  setTokens: (access, refresh) => set({ accessToken: access, refreshToken: refresh }),
-  logout: () => set({ accessToken: null, refreshToken: null }),
-}));
+export const useAuthStore = create<AuthState>()(
+  persist(
+    (set) => ({
+      accessToken: null,
+      refreshToken: null,
+      setTokens: (access, refresh) => set({ accessToken: access, refreshToken: refresh }),
+      logout: () => set({ accessToken: null, refreshToken: null }),
+    }),
+    {
+      name: "dentalflow-auth",
+      partialize: (state) => ({
+        accessToken: state.accessToken,
+        refreshToken: state.refreshToken,
+      }),
+    }
+  )
+);

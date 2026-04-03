@@ -53,11 +53,24 @@ class BranchResponse(BaseModel):
         from_attributes = True
 
 
+class BranchUpdate(BaseModel):
+    name: str | None = None
+    address: str | None = None
+    timezone: str | None = None
+    is_active: bool | None = None
+
+
 class DoctorCreate(BaseModel):
     full_name: str
     specialization: str | None = None
     branch_ids: list[UUID]
     is_active: bool = True
+
+
+class DoctorUpdate(BaseModel):
+    full_name: str | None = None
+    specialization: str | None = None
+    is_active: bool | None = None
 
 
 class DoctorResponse(BaseModel):
@@ -69,6 +82,14 @@ class DoctorResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class ServiceUpdate(BaseModel):
+    name: str | None = None
+    duration_minutes: int | None = None
+    buffer_minutes: int | None = None
+    price: float | None = None
+    is_active: bool | None = None
 
 
 class ServiceCreate(BaseModel):
@@ -160,6 +181,23 @@ class HolidayCreate(BaseModel):
     branch_id: UUID | None = None
     date: date
     description: str | None = None
+
+
+class ScheduleTemplateCreate(BaseModel):
+    name: str
+    description: str | None = None
+    config: dict | None = None
+
+
+class ScheduleTemplateResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    name: str
+    description: str | None
+    config: dict | None
+
+    class Config:
+        from_attributes = True
 
 
 # Booking scenarios (multi-step flows)

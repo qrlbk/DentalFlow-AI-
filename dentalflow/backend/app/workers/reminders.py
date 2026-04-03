@@ -9,7 +9,10 @@ from app.core.database_sync import get_sync_session
 from app.models.notification import Reminder
 from app.models.scheduling import Appointment
 from app.models.client import Client
+from app.models.tenant import Doctor, Branch
+from app.models.analytics import AnalyticsEvent
 from app.models.enums import ReminderStatus, AppointmentStatus
+from app.templates.notification_messages import get_reminder_body, get_subject
 from app.workers.celery_app import celery_app
 from app.workers.beat_lock import beat_lock
 
@@ -47,11 +50,26 @@ def send_reminder(self, reminder_id: str, tenant_id: str):
             reminder.status = ReminderStatus.CANCELLED
             session.commit()
             return {"reminder_id": reminder_id, "sent": False, "reason": "no_email"}
-        subject = "Appointment reminder"
-        body = f"Your appointment is scheduled for {appt.start_at}. Please arrive on time."
+        doctor = session.execute(select(Doctor).where(Doctor.id == appt.doctor_id)).scalar_one_or_none()
+        branch = session.execute(select(Branch).where(Branch.id == appt.branch_id)).scalar_one_or_none()
+        lang = client.language
+        subject = get_subject("reminder", lang)
+        body = get_reminder_body(
+            lang,
+            doctor=doctor.full_name if doctor else "",
+            branch=branch.name if branch else "",
+            datetime_str=appt.start_at.strftime("%d.%m.%Y %H:%M") if appt.start_at else "",
+        )
         if send_email_sync(client.email, subject, body):
             reminder.status = ReminderStatus.SENT
             reminder.sent_at = datetime.utcnow()
+            session.add(AnalyticsEvent(
+                tenant_id=reminder.tenant_id,
+                event_type="reminder_sent",
+                entity_type="reminder",
+                entity_id=reminder.id,
+                payload={"appointment_id": str(reminder.appointment_id), "type": reminder.type.value},
+            ))
         else:
             reminder.status = ReminderStatus.FAILED
         session.commit()

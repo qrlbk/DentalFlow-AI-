@@ -25,6 +25,10 @@ celery[redis]==5.3.6
 # HTTP client
 httpx==0.26.0
 
+# Observability
+sentry-sdk[fastapi]==1.40.6
+prometheus-client==0.20.0
+
 # Utils
 python-dotenv==1.0.1
 structlog==24.1.0

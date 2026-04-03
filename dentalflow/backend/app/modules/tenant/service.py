@@ -17,6 +17,7 @@ from app.models.tenant import (
     ServiceDoctorBranch,
     BookingScenario,
     ScenarioStep,
+    ScheduleTemplate,
 )
 from app.models.scheduling import Appointment
 from app.models.enums import AppointmentStatus
@@ -32,6 +33,7 @@ from app.schemas.tenant import (
     ScenarioCreate,
     ScenarioUpdate,
     ScenarioStepCreate,
+    ScheduleTemplateCreate,
 )
 from fastapi import status
 from app.core.exceptions import AppException, NotFoundError, ForbiddenError, ConflictError
@@ -113,6 +115,36 @@ async def get_branch(db: AsyncSession, branch_id: uuid.UUID, tenant_id: uuid.UUI
     return r.scalar_one_or_none()
 
 
+async def update_branch(
+    db: AsyncSession, branch_id: uuid.UUID, tenant_id: uuid.UUID, *, name: str | None = None, address: str | None = None, timezone: str | None = None, is_active: bool | None = None
+) -> Branch | None:
+    branch = await get_branch(db, branch_id, tenant_id)
+    if not branch:
+        return None
+    if name is not None:
+        branch.name = name
+    if address is not None:
+        branch.address = address
+    if timezone is not None:
+        try:
+            branch.timezone = validate_timezone(timezone) or branch.timezone
+        except ValueError:
+            pass
+    if is_active is not None:
+        branch.is_active = is_active
+    await db.flush()
+    return branch
+
+
+async def delete_branch(db: AsyncSession, branch_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
+    branch = await get_branch(db, branch_id, tenant_id)
+    if not branch:
+        return False
+    await db.delete(branch)
+    await db.flush()
+    return True
+
+
 async def create_doctor(db: AsyncSession, tenant_id: uuid.UUID, data: DoctorCreate) -> Doctor:
     for bid in data.branch_ids:
         branch = await get_branch(db, bid, tenant_id)
@@ -146,6 +178,66 @@ async def get_doctor(db: AsyncSession, doctor_id: uuid.UUID, tenant_id: uuid.UUI
         select(Doctor).where(Doctor.id == doctor_id, Doctor.tenant_id == tenant_id)
     )
     return r.scalar_one_or_none()
+
+
+async def update_doctor(
+    db: AsyncSession, doctor_id: uuid.UUID, tenant_id: uuid.UUID, *, full_name: str | None = None, specialization: str | None = None, is_active: bool | None = None
+) -> Doctor | None:
+    doctor = await get_doctor(db, doctor_id, tenant_id)
+    if not doctor:
+        return None
+    if full_name is not None:
+        doctor.full_name = full_name
+    if specialization is not None:
+        doctor.specialization = specialization
+    if is_active is not None:
+        doctor.is_active = is_active
+    await db.flush()
+    return doctor
+
+
+async def delete_doctor(db: AsyncSession, doctor_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
+    doctor = await get_doctor(db, doctor_id, tenant_id)
+    if not doctor:
+        return False
+    await db.delete(doctor)
+    await db.flush()
+    return True
+
+
+async def update_service(
+    db: AsyncSession, service_id: uuid.UUID, tenant_id: uuid.UUID, *, name: str | None = None, duration_minutes: int | None = None, buffer_minutes: int | None = None, price: float | None = None, is_active: bool | None = None
+) -> Service | None:
+    r = await db.execute(
+        select(Service).where(Service.id == service_id, Service.tenant_id == tenant_id)
+    )
+    service = r.scalar_one_or_none()
+    if not service:
+        return None
+    if name is not None:
+        service.name = name
+    if duration_minutes is not None:
+        service.duration_minutes = duration_minutes
+    if buffer_minutes is not None:
+        service.buffer_minutes = buffer_minutes
+    if price is not None:
+        service.price = price
+    if is_active is not None:
+        service.is_active = is_active
+    await db.flush()
+    return service
+
+
+async def delete_service(db: AsyncSession, service_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
+    r = await db.execute(
+        select(Service).where(Service.id == service_id, Service.tenant_id == tenant_id)
+    )
+    service = r.scalar_one_or_none()
+    if not service:
+        return False
+    await db.delete(service)
+    await db.flush()
+    return True
 
 
 async def create_service(db: AsyncSession, tenant_id: uuid.UUID, data: ServiceCreate) -> Service:
@@ -529,3 +621,46 @@ async def client_has_service_completed_or_scheduled(
         ).limit(1)
     )
     return r.scalar_one_or_none() is not None
+
+
+# --- ScheduleTemplate CRUD ---
+
+
+async def list_schedule_templates(db: AsyncSession, tenant_id: uuid.UUID) -> list[ScheduleTemplate]:
+    r = await db.execute(
+        select(ScheduleTemplate)
+        .where(ScheduleTemplate.tenant_id == tenant_id)
+        .order_by(ScheduleTemplate.name)
+    )
+    return list(r.scalars().all())
+
+
+async def create_schedule_template(
+    db: AsyncSession, tenant_id: uuid.UUID, data: ScheduleTemplateCreate
+) -> ScheduleTemplate:
+    tpl = ScheduleTemplate(
+        tenant_id=tenant_id,
+        name=data.name,
+        description=data.description,
+        config=data.config,
+    )
+    db.add(tpl)
+    await db.flush()
+    return tpl
+
+
+async def delete_schedule_template(
+    db: AsyncSession, template_id: uuid.UUID, tenant_id: uuid.UUID
+) -> bool:
+    r = await db.execute(
+        select(ScheduleTemplate).where(
+            ScheduleTemplate.id == template_id,
+            ScheduleTemplate.tenant_id == tenant_id,
+        )
+    )
+    tpl = r.scalar_one_or_none()
+    if not tpl:
+        return False
+    await db.delete(tpl)
+    await db.flush()
+    return True

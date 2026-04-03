@@ -5,7 +5,6 @@ const nextConfig = {
       {
         source: "/(.*)",
         headers: [
-          { key: "X-Frame-Options", value: "DENY" },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           {
@@ -20,8 +19,11 @@ const nextConfig = {
               "style-src 'self' 'unsafe-inline'",
               "img-src 'self' data: blob: https:",
               "font-src 'self' data:",
-              "connect-src 'self' https: wss: http://localhost:8000 http://127.0.0.1:8000 http://127.0.0.1:7686 ws://localhost:8000 ws://127.0.0.1:8000",
-              "frame-ancestors 'none'",
+              // For LAN/multi-device access we allow http/ws connections to the backend.
+              // (Dev-focused: avoid hardcoding localhost-only origins.)
+              "connect-src 'self' https: http: ws: wss:",
+              // Must be without quotes: otherwise browsers treat it as an invalid source.
+              "frame-ancestors *",
             ].join("; "),
           },
         ],

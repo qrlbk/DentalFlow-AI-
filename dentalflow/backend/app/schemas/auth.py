@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, field_validator
@@ -39,7 +40,7 @@ class ResetPasswordRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    refresh_token: str | None = None
 
 
 class UserResponse(BaseModel):
@@ -49,6 +50,8 @@ class UserResponse(BaseModel):
     tenant_id: UUID | None
     branch_id: UUID | None
     is_active: bool
+    ban_until: datetime | None = None
+    ban_reason: str | None = None
 
     class Config:
         from_attributes = True

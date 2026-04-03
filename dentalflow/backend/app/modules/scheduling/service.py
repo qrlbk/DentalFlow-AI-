@@ -16,7 +16,11 @@ from app.schemas.scheduling import AppointmentCreate, AppointmentReschedule, Slo
 from app.core.exceptions import ConflictError, NotFoundError, ForbiddenError
 from app.core.deps import check_tenant_id
 from app.modules.analytics.service import emit_event
-from app.workers.confirmation import send_booking_confirmation, send_reschedule_confirmation
+from app.workers.confirmation import (
+    send_booking_confirmation,
+    send_cancellation_confirmation,
+    send_reschedule_confirmation,
+)
 from app.modules.tenant.service import (
     get_required_previous_services_for_service,
     get_required_previous_services_for_scenario,
@@ -440,11 +444,12 @@ async def get_appointment(
 
 
 async def cancel_appointment(
-    db: AsyncSession, appointment_id: uuid.UUID, tenant_id: uuid.UUID
+    db: AsyncSession, appointment_id: uuid.UUID, tenant_id: uuid.UUID, reason: str
 ) -> Appointment | None:
     appt = await get_appointment(db, appointment_id, tenant_id)
     if not appt:
         return None
+    appt.cancellation_reason = (reason or "").strip()
     appt.status = AppointmentStatus.CANCELLED
     r = await db.execute(
         select(Reminder).where(
@@ -457,6 +462,7 @@ async def cancel_appointment(
         reminder.status = ReminderStatus.CANCELLED
     await db.flush()
     await emit_event(db, tenant_id, "appointment_cancelled", "appointment", appointment_id, None)
+    send_cancellation_confirmation.delay(str(appointment_id), str(tenant_id))
     return appt
 
 
@@ -490,6 +496,7 @@ async def complete_appointment(
         )
     appt.status = AppointmentStatus.COMPLETED
     await db.flush()
+    await emit_event(db, tenant_id, "appointment_completed", "appointment", appointment_id, None)
     return appt
 
 
@@ -587,5 +594,6 @@ async def reschedule_appointment(
     db.add(reminder_24h)
     db.add(reminder_2h)
     await db.flush()
+    await emit_event(db, tenant_id, "appointment_rescheduled", "appointment", appointment_id, None)
     send_reschedule_confirmation.delay(str(appointment_id), str(tenant_id))
     return appt

@@ -46,6 +46,7 @@ export const config = {
     "/appointments/:path*",
     "/chat/:path*",
     "/settings/:path*",
+    "/admin",
     "/admin/:path*",
   ],
 };

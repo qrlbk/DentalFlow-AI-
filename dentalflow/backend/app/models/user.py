@@ -1,6 +1,7 @@
 import uuid
+from datetime import datetime
 
-from sqlalchemy import Enum as SaEnum, ForeignKey, Index, String
+from sqlalchemy import DateTime, Enum as SaEnum, ForeignKey, Index, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -40,6 +41,8 @@ class User(Base):
         UUID(as_uuid=True), ForeignKey("branches.id", ondelete="SET NULL"), nullable=True
     )
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    ban_until: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True)
+    ban_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     two_fa_enabled: Mapped[bool] = mapped_column(default=False, nullable=False)
 
     __table_args__ = (Index("ix_users_tenant_id", "tenant_id"),)

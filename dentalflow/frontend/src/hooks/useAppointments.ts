@@ -5,6 +5,7 @@ import {
   appointmentsApi,
   type AppointmentResponse,
   type AppointmentCreate,
+  type AppointmentReschedule,
   type SlotResponse,
 } from "@/lib/api";
 
@@ -64,7 +65,19 @@ export function useCreateAppointmentMutation() {
 export function useCancelAppointmentMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (appointmentId: string) => appointmentsApi.cancel("", appointmentId),
+    mutationFn: ({ appointmentId, reason }: { appointmentId: string; reason: string }) =>
+      appointmentsApi.cancel("", appointmentId, { reason }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["appointments"] });
+    },
+  });
+}
+
+export function useRescheduleAppointmentMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ appointmentId, data }: { appointmentId: string; data: AppointmentReschedule }) =>
+      appointmentsApi.reschedule("", appointmentId, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["appointments"] });
     },

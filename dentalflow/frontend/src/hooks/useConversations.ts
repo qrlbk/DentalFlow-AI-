@@ -3,7 +3,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   conversationsApi,
-  type ConversationResponse,
   type ConversationStatusUpdate,
 } from "@/lib/api";
 
@@ -13,6 +12,7 @@ export function useConversations(
     channel?: string;
     client_id?: string;
     branch_id?: string;
+    search?: string;
     page?: number;
     size?: number;
   },

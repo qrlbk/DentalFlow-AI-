@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -17,6 +18,7 @@ from app.modules.conversation.service import (
 )
 from app.core.exceptions import NotFoundError
 from app.models.enums import ConversationStatus, MessageSenderType
+from app.models.ai_models import AIRun
 
 router = APIRouter()
 
@@ -29,6 +31,7 @@ async def list_conversations_route(
     channel: str | None = Query(None),
     client_id: UUID | None = Query(None),
     branch_id: UUID | None = Query(None),
+    search: str | None = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
 ):
@@ -40,7 +43,7 @@ async def list_conversations_route(
             from fastapi import HTTPException
             raise HTTPException(422, detail=f"Invalid status: {status}")
     items = await list_conversations(
-        db, UUID(tenant_id), status=status, channel=channel, client_id=client_id, branch_id=branch_id, page=page, size=size
+        db, UUID(tenant_id), status=status, channel=channel, client_id=client_id, branch_id=branch_id, search=search, page=page, size=size
     )
     return [ConversationResponse.model_validate(c) for c in items]
 
@@ -123,3 +126,45 @@ async def update_conversation_route(
         ip_address=get_client_ip(request),
     )
     return ConversationResponse.model_validate(conv)
+
+
+@router.get("/{conversation_id}/ai-context")
+async def get_conversation_ai_context(
+    conversation_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    """Return the latest AI classification run for this conversation."""
+    _user_id, tenant_id = user_id_and_tenant
+    conv = await get_conversation(db, conversation_id, tenant_id)
+    if not conv:
+        raise NotFoundError("Conversation not found")
+    r = await db.execute(
+        select(AIRun)
+        .where(
+            AIRun.conversation_id == conversation_id,
+            AIRun.tenant_id == UUID(str(tenant_id)),
+            AIRun.task_type == "classify",
+        )
+        .order_by(AIRun.created_at.desc())
+        .limit(1)
+    )
+    ai_run = r.scalar_one_or_none()
+    if not ai_run or not ai_run.output_payload:
+        return {
+            "intent": None,
+            "confidence": None,
+            "suggested_response": None,
+            "escalation_required": None,
+            "escalation_reason": None,
+            "extracted_entities": None,
+        }
+    out = ai_run.output_payload
+    return {
+        "intent": out.get("intent"),
+        "confidence": out.get("confidence"),
+        "suggested_response": out.get("suggested_response"),
+        "escalation_required": out.get("escalation_required"),
+        "escalation_reason": out.get("escalation_reason"),
+        "extracted_entities": out.get("extracted_entities"),
+    }

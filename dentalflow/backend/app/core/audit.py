@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit import AuditLog
+from app.core.pii import mask_pii_dict
 
 
 def get_client_ip(request) -> str | None:
@@ -34,8 +35,8 @@ async def log(
         action=action,
         entity_type=entity_type,
         entity_id=entity_id,
-        old_value=old_value,
-        new_value=new_value,
+        old_value=mask_pii_dict(old_value) if old_value else None,
+        new_value=mask_pii_dict(new_value) if new_value else None,
         ip_address=ip_address,
     )
     db.add(entry)

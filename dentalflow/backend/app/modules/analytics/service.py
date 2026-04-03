@@ -62,14 +62,14 @@ async def get_dashboard(
     await count_event("appointment_cancelled", "appointment")
     no_show = await count_event("no_show_marked", "appointment")
     confirmed = await count_event("appointment_confirmed", "appointment")
-    lost = await count_event("conversation_lost")
+    lost = await count_event("lead_lost")
 
     conversion = (total_appointments / total_leads) if total_leads else 0.0
     confirmation_rate = (confirmed / total_appointments) if total_appointments else 0.0
     no_show_rate = (no_show / total_appointments) if total_appointments else 0.0
     lost_lead_rate = (lost / total_leads) if total_leads else 0.0
 
-    slots_offered = await count_event("booking_slots_offered")
+    slots_offered = await count_event("slot_offered")
     slots_confirmed = await count_event("booking_confirmed")
     slot_offer_to_confirm = (slots_confirmed / slots_offered) if slots_offered else None
     ai_replies = await count_event("ai_reply_sent")

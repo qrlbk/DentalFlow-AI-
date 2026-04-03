@@ -1,9 +1,14 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
+// Optional agent debug ingestion endpoint.
+// When not configured, we don't emit any browser-side requests to avoid CORS/no-service noise.
+const AGENT_INGEST_URL = process.env.NEXT_PUBLIC_AGENT_INGEST_URL;
+
 // #region agent log
 function agentLog(runId: string, hypothesisId: string, location: string, message: string, data: Record<string, unknown>) {
   try {
-    fetch("http://127.0.0.1:7686/ingest/51c6409b-6740-4708-a0e9-479bfbaef131", {
+    if (!AGENT_INGEST_URL) return;
+    fetch(`${AGENT_INGEST_URL}/ingest/51c6409b-6740-4708-a0e9-479bfbaef131`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -146,12 +151,13 @@ export interface ConversationStatusUpdate {
 }
 
 export const conversationsApi = {
-  list: (token: string, params?: { status?: string; channel?: string; client_id?: string; branch_id?: string; page?: number; size?: number }) => {
+  list: (token: string, params?: { status?: string; channel?: string; client_id?: string; branch_id?: string; search?: string; page?: number; size?: number }) => {
     const sp = new URLSearchParams();
     if (params?.status) sp.set("status", params.status);
     if (params?.channel) sp.set("channel", params.channel);
     if (params?.client_id) sp.set("client_id", params.client_id);
     if (params?.branch_id) sp.set("branch_id", params.branch_id);
+    if (params?.search) sp.set("search", params.search);
     if (params?.page) sp.set("page", String(params.page));
     if (params?.size) sp.set("size", String(params.size ?? 20));
     return api<ConversationResponse[]>(`/conversations?${sp}`, withAuth(token));
@@ -245,6 +251,14 @@ export interface AppointmentCreate {
   source?: string | null;
 }
 
+export interface AppointmentReschedule {
+  start_at: string;
+}
+
+export interface AppointmentCancel {
+  reason: string;
+}
+
 export const appointmentsApi = {
   list: (token: string, params?: { doctor_id?: string; branch_id?: string; client_id?: string; status?: string; from_date?: string; to_date?: string; page?: number; size?: number }) => {
     const sp = new URLSearchParams();
@@ -275,9 +289,16 @@ export const appointmentsApi = {
       body: JSON.stringify(data),
       ...withAuth(token),
     }),
-  cancel: (token: string, appointmentId: string) =>
+  cancel: (token: string, appointmentId: string, data: AppointmentCancel) =>
     api<AppointmentResponse>(`/appointments/${appointmentId}/cancel`, {
       method: "PATCH",
+      body: JSON.stringify(data),
+      ...withAuth(token),
+    }),
+  reschedule: (token: string, appointmentId: string, data: AppointmentReschedule) =>
+    api<AppointmentResponse>(`/appointments/${appointmentId}/reschedule`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
       ...withAuth(token),
     }),
 };
@@ -370,6 +391,8 @@ export interface DashboardResponse {
   no_show_rate: number;
   avg_first_response_time_seconds: number | null;
   lost_lead_rate: number;
+  slot_offer_to_confirm_rate: number | null;
+  ai_containment_rate: number | null;
 }
 
 export const analyticsApi = {
@@ -379,6 +402,19 @@ export const analyticsApi = {
     if (params?.to_date) sp.set("to_date", params.to_date);
     if (params?.branch_id) sp.set("branch_id", params.branch_id);
     return api<DashboardResponse>(`/analytics/dashboard?${sp}`, withAuth(token));
+  },
+};
+
+export const adminAnalyticsApi = {
+  dashboard: (
+    token: string,
+    params?: { from_date?: string; to_date?: string; tenant_id?: string }
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.from_date) sp.set("from_date", params.from_date);
+    if (params?.to_date) sp.set("to_date", params.to_date);
+    if (params?.tenant_id) sp.set("tenant_id", params.tenant_id);
+    return api<DashboardResponse>(`/admin/analytics/dashboard?${sp}`, withAuth(token));
   },
 };
 
@@ -454,6 +490,159 @@ export const aiApi = {
     api<{ reply: string | null }>("/ai/chat", {
       method: "POST",
       body: JSON.stringify({ messages }),
+      ...withAuth(token),
+    }),
+};
+
+// Users (tenant team management)
+export interface UserResponse {
+  id: string;
+  tenant_id: string | null;
+  email: string;
+  role: string;
+  branch_id: string | null;
+  is_active: boolean;
+  ban_until: string | null;
+  ban_reason: string | null;
+}
+
+export const usersApi = {
+  list: (token: string, params?: { page?: number; size?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.page) sp.set("page", String(params.page));
+    if (params?.size) sp.set("size", String(params.size ?? 20));
+    return api<UserResponse[]>(`/users?${sp}`, withAuth(token));
+  },
+  create: (token: string, data: { email: string; password: string; role: string; branch_id?: string }) =>
+    api<UserResponse>("/users", { method: "POST", body: JSON.stringify(data), ...withAuth(token) }),
+  update: (token: string, userId: string, data: { role?: string; branch_id?: string; is_active?: boolean }) =>
+    api<UserResponse>(`/users/${userId}`, { method: "PATCH", body: JSON.stringify(data), ...withAuth(token) }),
+  deactivate: (token: string, userId: string) =>
+    api(`/users/${userId}`, { method: "DELETE", ...withAuth(token) }),
+};
+
+// Admin (superadmin) management: cross-tenant users + bans
+export const adminUsersApi = {
+  list: (
+    token: string,
+    params?: { page?: number; size?: number; tenant_id?: string; email?: string; role?: string }
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.page) sp.set("page", String(params.page));
+    if (params?.size) sp.set("size", String(params.size));
+    if (params?.tenant_id) sp.set("tenant_id", params.tenant_id);
+    if (params?.email) sp.set("email", params.email);
+    if (params?.role) sp.set("role", params.role);
+    return api<UserResponse[]>(`/admin/users?${sp.toString()}`, withAuth(token));
+  },
+  ban: (token: string, userId: string, data: { ban_until: string | null; ban_reason: string }) =>
+    api<UserResponse>(`/admin/users/${userId}/ban`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+      ...withAuth(token),
+    }),
+  unban: (token: string, userId: string) =>
+    api<UserResponse>(`/admin/users/${userId}/unban`, {
+      method: "PATCH",
+      ...withAuth(token),
+    }),
+  deactivate: (token: string, userId: string) =>
+    api(`/admin/users/${userId}`, { method: "DELETE", ...withAuth(token) }),
+};
+
+// Audit logs
+export interface AuditLogResponse {
+  id: string;
+  tenant_id: string | null;
+  user_id: string | null;
+  action: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  old_value: Record<string, unknown> | null;
+  new_value: Record<string, unknown> | null;
+  ip_address: string | null;
+  created_at: string;
+}
+
+export const auditApi = {
+  list: (token: string, params?: { entity_type?: string; action?: string; from_date?: string; to_date?: string; page?: number; size?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.entity_type) sp.set("entity_type", params.entity_type);
+    if (params?.action) sp.set("action", params.action);
+    if (params?.from_date) sp.set("from_date", params.from_date);
+    if (params?.to_date) sp.set("to_date", params.to_date);
+    if (params?.page) sp.set("page", String(params.page));
+    if (params?.size) sp.set("size", String(params.size ?? 50));
+    return api<AuditLogResponse[]>(`/admin/audit-logs?${sp}`, withAuth(token));
+  },
+};
+
+// Conversations AI context
+export interface AIContextResponse {
+  intent: string | null;
+  confidence: number | null;
+  suggested_response: string | null;
+  escalation_required: boolean | null;
+  escalation_reason: string | null;
+  extracted_entities?: {
+    name?: string | null;
+    phone?: string | null;
+    service?: string | null;
+    branch?: string | null;
+    date?: string | null;
+    time?: string | null;
+    doctor?: string | null;
+    urgency?: string | null;
+    source?: string | null;
+  } | null;
+}
+
+export const conversationAiApi = {
+  getAiContext: (token: string, conversationId: string) =>
+    api<AIContextResponse>(`/conversations/${conversationId}/ai-context`, withAuth(token)),
+};
+
+// Integrations
+export type IntegrationStatus = "not_configured" | "pending" | "active" | "error" | "disabled";
+
+export interface IntegrationDetail {
+  id: string;
+  tenant_id: string;
+  provider: string;
+  status: IntegrationStatus | string | null;
+  last_sync_at: string | null;
+  last_error: string | null;
+  last_checked_at: string | null;
+  last_inbound_at: string | null;
+  last_outbound_at: string | null;
+  webhook_status: string | null;
+  webhook_verified_at: string | null;
+  config: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export const integrationsApi = {
+  list: (token: string) => api<IntegrationDetail[]>("/integrations", withAuth(token)),
+  get: (token: string, provider: string) => api<IntegrationDetail>(`/integrations/${provider}`, withAuth(token)),
+  update: (token: string, provider: string, config: Record<string, unknown>) =>
+    api<IntegrationDetail>(`/integrations/${provider}`, {
+      method: "PUT",
+      body: JSON.stringify({ provider, config }),
+      ...withAuth(token),
+    }),
+  test: (token: string, provider: string) =>
+    api<{ ok: boolean; error?: string | null; status?: string }>(`/integrations/${provider}/test`, {
+      method: "POST",
+      ...withAuth(token),
+    }),
+  enable: (token: string, provider: string) =>
+    api<IntegrationDetail>(`/integrations/${provider}/enable`, {
+      method: "POST",
+      ...withAuth(token),
+    }),
+  disable: (token: string, provider: string) =>
+    api<IntegrationDetail>(`/integrations/${provider}/disable`, {
+      method: "POST",
       ...withAuth(token),
     }),
 };

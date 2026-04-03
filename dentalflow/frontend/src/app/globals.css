@@ -2,46 +2,55 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+  Clinic UI: светлая минималистичная палитра (нейтральный slate + спокойный teal —
+  доверие и медицинский SaaS).
+*/
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f8fafc;
+  --foreground: #0f172a;
   --card: #ffffff;
-  --card-foreground: #171717;
-  --primary: #0f766e;
+  --card-foreground: #0f172a;
+  --primary: #0d9488;
   --primary-foreground: #f0fdfa;
   --secondary: #f1f5f9;
   --secondary-foreground: #0f172a;
-  --accent: #f1f5f9;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #e2e8f0;
   --accent-foreground: #0f172a;
   --destructive: #dc2626;
   --destructive-foreground: #fef2f2;
   --border: #e2e8f0;
   --input: #e2e8f0;
-  --ring: #0f766e;
+  --ring: #0d9488;
+  --radius: 0.75rem;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-    --card: #0a0a0a;
-    --card-foreground: #ededed;
-    --primary: #14b8a6;
+    --background: #0f172a;
+    --foreground: #f1f5f9;
+    --card: #1e293b;
+    --card-foreground: #f1f5f9;
+    --primary: #2dd4bf;
     --primary-foreground: #042f2e;
-    --secondary: #1e293b;
+    --secondary: #334155;
     --secondary-foreground: #f1f5f9;
-    --accent: #1e293b;
+    --muted: #334155;
+    --muted-foreground: #94a3b8;
+    --accent: #334155;
     --accent-foreground: #f1f5f9;
     --border: #334155;
     --input: #334155;
-    --ring: #14b8a6;
+    --ring: #2dd4bf;
   }
 }
 
 body {
   color: var(--foreground);
   background: var(--background);
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
 @layer base {
@@ -54,6 +63,8 @@ body {
   .text-primary-foreground { color: var(--primary-foreground); }
   .bg-secondary { background-color: var(--secondary); }
   .text-secondary-foreground { color: var(--secondary-foreground); }
+  .bg-muted { background-color: var(--muted); }
+  .text-muted-foreground { color: var(--muted-foreground); }
   .bg-accent { background-color: var(--accent); }
   .text-accent-foreground { color: var(--accent-foreground); }
   .bg-destructive { background-color: var(--destructive); }
@@ -61,9 +72,6 @@ body {
   .border-input { border-color: var(--input); }
   .ring-ring { --tw-ring-color: var(--ring); }
 }
-
-.text-muted-foreground { color: #64748b; }
-.dark .text-muted-foreground { color: #94a3b8; }
 
 @layer utilities {
   .text-balance {

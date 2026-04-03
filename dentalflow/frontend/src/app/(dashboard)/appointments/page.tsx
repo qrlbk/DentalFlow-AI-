@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef } from "react";
-import Link from "next/link";
 import {
   useAppointments,
   useSlots,
@@ -129,8 +128,13 @@ export default function AppointmentsPage() {
 
   const handleCancel = async (id: string) => {
     if (!confirm("Отменить эту запись?")) return;
+    const reason = (window.prompt("Укажите причину отмены (обязательно):", "") || "").trim();
+    if (!reason) {
+      setError("Причина отмены обязательна.");
+      return;
+    }
     try {
-      await cancelMutation.mutateAsync(id);
+      await cancelMutation.mutateAsync({ appointmentId: id, reason });
       refetchAppointments();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Ошибка отмены");

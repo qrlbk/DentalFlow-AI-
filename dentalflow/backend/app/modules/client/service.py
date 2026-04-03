@@ -78,6 +78,22 @@ async def get_client_by_email(
     return r.scalar_one_or_none()
 
 
+async def get_client_by_phone(
+    db: AsyncSession, tenant_id: uuid.UUID, phone: str
+) -> Client | None:
+    norm = normalize_phone(phone)
+    if not norm:
+        return None
+    r = await db.execute(
+        select(Client).where(
+            Client.tenant_id == tenant_id,
+            Client.phone == norm,
+            Client.deleted_at.is_(None),
+        )
+    )
+    return r.scalar_one_or_none()
+
+
 async def list_clients(
     db: AsyncSession,
     tenant_id: uuid.UUID,
