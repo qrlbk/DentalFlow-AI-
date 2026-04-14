@@ -27,7 +27,7 @@ httpx==0.26.0
 
 # Observability
 sentry-sdk[fastapi]==1.40.6
-prometheus-client==0.20.0
+prometheus-client==0.25.0
 
 # Utils
 python-dotenv==1.0.1
