@@ -29,6 +29,16 @@ class Base(DeclarativeBase):
     pass
 
 
+async def apply_rls_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """Set PostgreSQL session variable for RLS policies (matches get_db behavior)."""
+    tid_str = str(tenant_id)
+    try:
+        uuid.UUID(tid_str)
+    except (ValueError, TypeError):
+        return
+    await session.execute(text(f"SET LOCAL app.current_tenant_id = '{tid_str}'"))
+
+
 async def get_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
     async with async_session_factory() as session:
         try:

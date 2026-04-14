@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import require_tenant_access
 from app.core.audit import log as audit_log, get_client_ip
-from app.core.pubsub import publish, widget_client_channel
+from app.core.pubsub import publish, widget_client_channel, inbox_channel
 from app.modules.analytics.service import emit_event
 from app.schemas.conversation import ConversationResponse, MessageCreate, MessageResponse, ConversationStatusUpdate
 from app.modules.conversation.service import (
@@ -95,7 +95,20 @@ async def reply_to_conversation(
     )
     publish(
         widget_client_channel(str(conv.client_id)),
-        {"type": "human_reply", "message_id": str(msg.id), "text": msg.text},
+        {
+            "type": "human_reply",
+            "message_id": str(msg.id),
+            "text": msg.text,
+            "conversation_id": str(conversation_id),
+        },
+    )
+    publish(
+        inbox_channel(str(tenant_id)),
+        {
+            "type": "new_message",
+            "conversation_id": str(conversation_id),
+            "client_id": str(conv.client_id),
+        },
     )
     await emit_event(db, UUID(tenant_id), "human_reply_sent", "conversation", conversation_id, None)
     return MessageResponse.model_validate(msg)

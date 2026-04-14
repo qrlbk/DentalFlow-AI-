@@ -9,7 +9,7 @@ export function useIntegrations() {
   return useQuery({
     queryKey: ["integrations"],
     queryFn: () => integrationsApi.list(token || ""),
-    enabled: !!token,
+    enabled: true,
   });
 }
 

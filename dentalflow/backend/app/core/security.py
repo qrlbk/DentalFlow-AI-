@@ -2,10 +2,14 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import logging
+
 import bcrypt
 from jose import JWTError, jwt
 
 from .config import settings
+
+logger = logging.getLogger(__name__)
 
 # Reserved JWT claims that must not be overwritten by extra_claims
 _RESERVED_CLAIMS = frozenset({"sub", "exp", "iat", "type", "role", "jti", "tenant_id", "branch_id"})
@@ -108,8 +112,8 @@ def decode_token(token: str) -> dict[str, Any] | None:
                 try:
                     if r.sismember("jwt:blocklist", jti):
                         return None
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("JWT blocklist check failed (fail-open): %s", e)
         return payload
     except JWTError:
         return None
@@ -184,6 +188,32 @@ def decode_password_reset_token(token: str) -> dict[str, Any] | None:
         return payload
     except JWTError:
         return None
+
+
+def revoke_access_token_jti_from_raw(raw_token: str | None) -> None:
+    """Add access token jti to Redis blocklist (logout). Ignores invalid/expired tokens."""
+    if not raw_token:
+        return
+    try:
+        payload = jwt.decode(
+            raw_token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            options={"verify_exp": False},
+        )
+        if payload.get("type") != "access":
+            return
+        jti = payload.get("jti")
+        if not jti:
+            return
+        r = _get_redis_blocklist()
+        if r is not None:
+            try:
+                r.sadd("jwt:blocklist", jti)
+            except Exception as e:
+                logger.warning("Failed to add jti to blocklist: %s", e)
+    except JWTError:
+        return
 
 
 def decode_refresh_token(token: str) -> dict[str, Any] | None:

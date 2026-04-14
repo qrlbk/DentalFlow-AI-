@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import datetime
 from uuid import UUID
 
@@ -15,6 +16,7 @@ from app.core.security import (
     decode_refresh_token,
     create_password_reset_token,
     decode_password_reset_token,
+    revoke_access_token_jti_from_raw,
 )
 from app.core.deps import get_current_user_id, get_current_user_role
 from app.core.exceptions import UnauthorizedError
@@ -37,6 +39,7 @@ from app.modules.auth.service import (
 )
 
 router = APIRouter()
+_logger = logging.getLogger(__name__)
 
 COOKIE_MAX_AGE_ACCESS = 60 * 60  # 1 hour
 COOKIE_MAX_AGE_REFRESH = 60 * 60 * 24 * 7  # 7 days
@@ -101,7 +104,7 @@ async def register(
             ip_address=get_client_ip(request),
         )
     except Exception:
-        pass
+        _logger.warning("audit_log failed on register", exc_info=True)
     access_token = create_access_token(
         subject=str(user.id),
         tenant_id=tenant.id,
@@ -132,7 +135,7 @@ async def login(
             ip_address=get_client_ip(request),
         )
     except Exception:
-        pass  # do not fail login if audit write fails
+        _logger.warning("audit_log failed on login", exc_info=True)
     access_token = create_access_token(
         subject=str(user.id),
         tenant_id=user.tenant_id,
@@ -177,8 +180,10 @@ async def refresh(
 
 
 @router.post("/logout")
-async def logout():
-    """Clear auth cookies."""
+async def logout(request: Request):
+    """Clear auth cookies and revoke current access token (jti) when Redis is available."""
+    raw = request.cookies.get(settings.auth_cookie_access_name)
+    revoke_access_token_jti_from_raw(raw)
     response = JSONResponse(content={"message": "Logged out"})
     for name in (
         settings.auth_cookie_access_name,

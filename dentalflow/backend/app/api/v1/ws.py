@@ -1,4 +1,6 @@
 import asyncio
+import logging
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from app.core.config import settings
 from app.core.security import decode_token, decode_widget_session_token
@@ -9,6 +11,7 @@ from app.core.pubsub import (
 )
 
 router = APIRouter()
+_logger = logging.getLogger(__name__)
 
 
 @router.websocket("/inbox")
@@ -41,12 +44,12 @@ async def ws_inbox(
             except WebSocketDisconnect:
                 break
     except Exception:
-        pass
+        _logger.exception("ws_inbox loop error")
     finally:
         try:
             await websocket.close()
         except Exception:
-            pass
+            _logger.debug("ws_inbox close failed", exc_info=True)
 
 
 @router.websocket("/widget/{session_token:path}")
@@ -74,9 +77,9 @@ async def ws_widget(websocket: WebSocket, session_token: str):
             except WebSocketDisconnect:
                 break
     except Exception:
-        pass
+        _logger.exception("ws_widget loop error")
     finally:
         try:
             await websocket.close()
         except Exception:
-            pass
+            _logger.debug("ws_widget close failed", exc_info=True)

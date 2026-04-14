@@ -52,9 +52,17 @@ dentalflow/
 ### Docker
 
 ```bash
-cp .env.example .env
-# Edit .env if needed
-docker compose up --build
+cp .env.example backend/.env
+# Edit backend/.env if needed
+docker compose up --build -d
+```
+
+**Build fails with `docker-credential-desktop: executable file not found`?**  
+Docker is trying to use a credential helper that is not on your `PATH`. Either fix `~/.docker/config.json` (remove `"credsStore": "desktop"`), or run Compose through the repo helper (uses a minimal config without that helper):
+
+```bash
+chmod +x scripts/dc
+./scripts/dc up -d --build
 ```
 
 - API: http://localhost:8000  

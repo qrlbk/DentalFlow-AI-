@@ -58,6 +58,7 @@ export function useCreateAppointmentMutation() {
     mutationFn: (data: AppointmentCreate) => appointmentsApi.create("", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
   });
 }
@@ -69,6 +70,7 @@ export function useCancelAppointmentMutation() {
       appointmentsApi.cancel("", appointmentId, { reason }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
   });
 }
@@ -80,6 +82,28 @@ export function useRescheduleAppointmentMutation() {
       appointmentsApi.reschedule("", appointmentId, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["appointments"] });
+    },
+  });
+}
+
+export function useCompleteAppointmentMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (appointmentId: string) => appointmentsApi.complete("", appointmentId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
+export function useMarkNoShowAppointmentMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (appointmentId: string) => appointmentsApi.noShow("", appointmentId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
   });
 }

@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     openai_timeout_seconds: float = 30.0
 
+    # Speech-to-text (OpenAI /v1/audio/transcriptions; same API key as LLM)
+    transcription_model: str = "gpt-4o-mini-transcribe"
+    transcription_max_bytes: int = 25 * 1024 * 1024  # OpenAI cap ~25 MB
+    transcription_timeout_seconds: float = 120.0
+
     # Email (optional)
     smtp_host: str = ""
     smtp_port: int = 587
@@ -111,8 +116,12 @@ class Settings(BaseSettings):
     smtp_from_email: str = "noreply@dentalflow.ai"
 
     # Rate limiting (Redis-based; auth and widget have stricter limits)
-    rate_limit_requests: int = 200
+    # IP bucket for unauthenticated / invalid token on "default" API group (SPA can burst)
+    rate_limit_requests: int = 600
     rate_limit_window_seconds: int = 60
+    # Logged-in users: per user_id, avoids one IP / NAT starving the whole office + dashboard burst
+    rate_limit_authenticated_requests: int = 8000
+    rate_limit_authenticated_window_seconds: int = 60
     rate_limit_auth_requests: int = 10
     rate_limit_auth_window_seconds: int = 60
     rate_limit_widget_requests: int = 30
@@ -122,6 +131,8 @@ class Settings(BaseSettings):
 
     # Observability
     sentry_dsn: str = ""
+    # If set, GET /metrics requires Authorization: Bearer <token> or X-Metrics-Token: <token>
+    metrics_token: str = ""
 
     # Circuit breaker (fail-fast on flaky providers)
     circuit_breaker_failure_threshold: int = 5

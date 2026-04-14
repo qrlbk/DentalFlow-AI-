@@ -1,3 +1,4 @@
+import logging
 import time
 import re
 import uuid
@@ -23,6 +24,7 @@ from app.modules.conversation.service import (
     get_conversation_by_client_channel,
 )
 from app.modules.tenant.service import (
+    get_tenant,
     get_tenant_by_slug,
     list_branches,
     list_doctors,
@@ -33,6 +35,8 @@ from app.modules.tenant.service import (
     client_has_service_completed_or_scheduled,
 )
 from app.modules.ai.service import classify_message, widget_agent_reply, record_ai_run
+from app.core.ai_mutation_policy import normalize_ai_mutations_policy
+from app.modules.ai_mutations.service import handle_ai_mutation_flow
 from app.modules.ai.guardrails import apply_guardrails
 from app.core.exceptions import ConflictError
 from app.modules.scheduling.service import create_appointment, get_available_slots
@@ -48,6 +52,8 @@ from app.modules.ai.context import build_ai_context
 from app.core.audit import log as audit_log
 from app.schemas.conversation import MessageCreate
 from app.schemas.scheduling import AppointmentCreate
+
+_logger = logging.getLogger(__name__)
 
 WIDGET_CHANNEL = "web_widget"
 DEFAULT_WELCOME = "Здравствуйте! Чем могу помочь?"
@@ -211,7 +217,10 @@ async def _create_appointment_from_booking_session(
         await create_appointment(db, tenant_id, user_id=None, data=data)
         await mark_session_appointment_created(db, session)
         return True
-    except (ConflictError, Exception):
+    except ConflictError:
+        return False
+    except Exception:
+        _logger.exception("widget: create_appointment_from_session_slot failed")
         return False
 
 
@@ -338,6 +347,22 @@ async def widget_get_status(db: AsyncSession, session_token: str) -> dict | None
     return {"status": status, "typing": False}
 
 
+async def widget_transcribe_audio(
+    db: AsyncSession,
+    session_token: str,
+    file_bytes: bytes,
+    filename: str,
+    content_type: str | None,
+    language: str | None = None,
+) -> str | None:
+    """Validates widget session then runs OpenAI STT. Returns None if session invalid."""
+    if not _parse_session_token(session_token):
+        return None
+    from app.modules.transcription.service import transcribe_audio
+
+    return await transcribe_audio(file_bytes, filename, content_type, language)
+
+
 async def widget_send_message(
     db: AsyncSession,
     session_token: str,
@@ -403,7 +428,51 @@ async def widget_send_message(
             for m in last_n
         ]
         turn_instruction: str | None = None
+        tenant_row = await get_tenant(db, tenant_id)
+        settings = tenant_row.settings if tenant_row and isinstance(tenant_row.settings, dict) else {}
+        widget_mutation_policy = normalize_ai_mutations_policy(settings.get("ai_appointments_mutations"))
         active_session = await get_active_booking_session(db, conv.id, tenant_id)
+        if not (active_session and active_session.slots):
+            mut_reply, mut_handled = await handle_ai_mutation_flow(
+                db,
+                tenant_id,
+                conv,
+                client_id,
+                text,
+                widget_mutation_policy,
+                classification.intent,
+                classification.confidence,
+                WIDGET_CHANNEL,
+                client_msg.id,
+            )
+            if mut_handled:
+                await record_ai_run(
+                    db,
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    task_type="mutation_flow",
+                    input_payload={"text": text, "intent": classification.intent},
+                    output_payload={"handled": True},
+                    confidence_score=classification.confidence,
+                    escalated_to_human=False,
+                    latency_ms=None,
+                )
+                await emit_event(db, tenant_id, "ai_reply_sent", "conversation", conv.id, None)
+                await create_message(
+                    db,
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    data=MessageCreate(text=mut_reply),
+                    sender_type=MessageSenderType.AI,
+                    sender_id=None,
+                )
+                await db.flush()
+                return {
+                    "message_id": client_msg.id,
+                    "ai_response": mut_reply,
+                    "status": status,
+                }
+
         if active_session and active_session.slots:
             slot_index = parse_slot_confirmation(text, len(active_session.slots))
             if slot_index is not None:

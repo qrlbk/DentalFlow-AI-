@@ -70,10 +70,14 @@ async def update_user(
             raise ForbiddenError(f"Invalid role: {data.role}")
         if new_role == UserRole.SUPERADMIN:
             raise ForbiddenError("Cannot assign superadmin role")
+        if user.role == UserRole.OWNER and new_role != UserRole.OWNER:
+            raise ForbiddenError("Cannot change clinic owner role")
         user.role = new_role
     if data.branch_id is not None:
         user.branch_id = data.branch_id
     if data.is_active is not None:
+        if user.role == UserRole.OWNER and data.is_active is False:
+            raise ForbiddenError("Cannot deactivate clinic owner")
         user.is_active = data.is_active
     await db.flush()
     return user
@@ -90,6 +94,8 @@ async def deactivate_user(
     user = r.scalar_one_or_none()
     if not user:
         raise NotFoundError("User not found")
+    if user.role == UserRole.OWNER:
+        raise ForbiddenError("Cannot deactivate clinic owner")
     user.is_active = False
     await db.flush()
     return user

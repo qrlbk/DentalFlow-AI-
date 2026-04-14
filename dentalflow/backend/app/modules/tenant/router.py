@@ -9,6 +9,7 @@ from app.core.permissions import require_permission
 from app.core.audit import log as audit_log, get_client_ip
 from app.schemas.tenant import (
     TenantResponse,
+    TenantSettingsPatch,
     ClinicCreate,
     ClinicResponse,
     BranchCreate,
@@ -33,9 +34,11 @@ from app.schemas.tenant import (
 )
 from app.modules.tenant.service import (
     get_tenant,
+    patch_tenant_settings,
     list_clinics,
     create_clinic,
     get_clinic,
+    delete_clinic,
     list_branches,
     create_branch,
     get_branch,
@@ -81,12 +84,46 @@ async def get_current_tenant(
     if not tenant:
         from app.core.exceptions import NotFoundError
         raise NotFoundError("Tenant not found")
+    settings = tenant.settings if isinstance(tenant.settings, dict) else {}
+    ai_mut = settings.get("ai_appointments_mutations")
     return TenantResponse(
         id=tenant.id,
         name=tenant.name,
         slug=tenant.slug,
         plan=tenant.plan.value,
         is_active=tenant.is_active,
+        ai_appointments_mutations=str(ai_mut) if ai_mut is not None else None,
+    )
+
+
+@router.patch("/tenants/me/settings", response_model=TenantResponse)
+async def patch_current_tenant_settings(
+    data: TenantSettingsPatch,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+):
+    _user_id, tenant_id = user_id_and_tenant
+    updates = data.model_dump(exclude_unset=True)
+    if "ai_appointments_mutations" in updates:
+        tenant = await patch_tenant_settings(
+            db,
+            UUID(tenant_id),
+            ai_appointments_mutations=updates["ai_appointments_mutations"],
+        )
+    else:
+        tenant = await get_tenant(db, UUID(tenant_id))
+    if not tenant:
+        from app.core.exceptions import NotFoundError
+        raise NotFoundError("Tenant not found")
+    settings = tenant.settings if isinstance(tenant.settings, dict) else {}
+    ai_mut = settings.get("ai_appointments_mutations")
+    return TenantResponse(
+        id=tenant.id,
+        name=tenant.name,
+        slug=tenant.slug,
+        plan=tenant.plan.value,
+        is_active=tenant.is_active,
+        ai_appointments_mutations=str(ai_mut) if ai_mut is not None else None,
     )
 
 
@@ -113,15 +150,42 @@ async def create_clinic_route(
     return ClinicResponse.model_validate(clinic)
 
 
+@router.delete("/clinics/{clinic_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_clinic_route(
+    clinic_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
+    _role: str = Depends(require_permission("write:clinics")),
+):
+    user_id, tenant_id = user_id_and_tenant
+    removed = await delete_clinic(db, clinic_id, UUID(tenant_id))
+    if not removed:
+        from app.core.exceptions import NotFoundError
+
+        raise NotFoundError("Clinic not found")
+    await audit_log(
+        db,
+        tenant_id=UUID(tenant_id),
+        user_id=UUID(user_id),
+        action="clinic.delete",
+        entity_type="clinic",
+        entity_id=clinic_id,
+        ip_address=get_client_ip(request),
+    )
+
+
 # Branches
 @router.get("/branches", response_model=list[BranchResponse])
 async def list_branches_route(
     clinic_id: UUID | None = None,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
 ):
     _user_id, tenant_id = user_id_and_tenant
-    items = await list_branches(db, UUID(tenant_id), clinic_id)
+    items = await list_branches(db, UUID(tenant_id), clinic_id, skip=skip, limit=limit)
     return [BranchResponse.model_validate(b) for b in items]
 
 
@@ -177,11 +241,13 @@ async def delete_branch_route(
 # Doctors
 @router.get("/doctors", response_model=list[DoctorResponse])
 async def list_doctors_route(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
 ):
     _user_id, tenant_id = user_id_and_tenant
-    items = await list_doctors(db, UUID(tenant_id))
+    items = await list_doctors(db, UUID(tenant_id), skip=skip, limit=limit)
     return [DoctorResponse.model_validate(d) for d in items]
 
 
@@ -237,11 +303,13 @@ async def delete_doctor_route(
 # Services
 @router.get("/services", response_model=list[ServiceResponse])
 async def list_services_route(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
 ):
     _user_id, tenant_id = user_id_and_tenant
-    items = await list_services(db, UUID(tenant_id))
+    items = await list_services(db, UUID(tenant_id), skip=skip, limit=limit)
     return [ServiceResponse.model_validate(s) for s in items]
 
 
@@ -419,11 +487,13 @@ async def create_holiday_route(
 # Booking scenarios
 @router.get("/scenarios", response_model=list[ScenarioResponse])
 async def list_scenarios_route(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
 ):
     _user_id, tenant_id = user_id_and_tenant
-    items = await list_scenarios(db, UUID(tenant_id))
+    items = await list_scenarios(db, UUID(tenant_id), skip=skip, limit=limit)
     return [ScenarioResponse.model_validate(s) for s in items]
 
 

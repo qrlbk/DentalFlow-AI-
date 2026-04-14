@@ -36,3 +36,7 @@ next-env.d.ts
 dump.rdb
 celerybeat-schedule.db
 celerybeat-schedule
+
+# Local Docker config for dentalflow/scripts/dc (credential-helper)
+dentalflow/.docker-tmp-config/
+dentalflow/docker/

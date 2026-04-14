@@ -185,15 +185,19 @@ async def admin_analytics_dashboard_route(
 
 
 @router.get("/health")
-async def health_route(db: AsyncSession = Depends(get_db)):
-    """Deep health check: DB, Redis, integrations config."""
+async def health_route(
+    db: AsyncSession = Depends(get_db),
+    _admin_id: str = Depends(require_superadmin),
+):
+    """Deep health check: DB, Redis, integrations config (superadmin only)."""
     checks: dict = {"timestamp": datetime.utcnow().isoformat()}
 
     try:
         await db.execute(text("SELECT 1"))
         checks["database"] = "ok"
-    except Exception as exc:
-        checks["database"] = f"error: {exc}"
+    except Exception:
+        checks["database"] = "error"
+        logger.exception("admin health: database check failed")
 
     try:
         import redis
@@ -201,8 +205,9 @@ async def health_route(db: AsyncSession = Depends(get_db)):
         r.ping()
         r.close()
         checks["redis"] = "ok"
-    except Exception as exc:
-        checks["redis"] = f"error: {exc}"
+    except Exception:
+        checks["redis"] = "error"
+        logger.exception("admin health: redis check failed")
 
     checks["openai_configured"] = bool(settings.openai_api_key)
     checks["whatsapp_configured"] = bool(settings.whatsapp_phone_number_id and settings.whatsapp_api_token)

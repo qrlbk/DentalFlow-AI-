@@ -1,9 +1,11 @@
 import uuid
+import unicodedata
 from datetime import date, time
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.tenant import (
     Tenant,
@@ -22,6 +24,8 @@ from app.models.tenant import (
 from app.models.scheduling import Appointment
 from app.models.enums import AppointmentStatus
 from app.core.exceptions import ConflictError, ForbiddenError
+from app.core.ai_mutation_policy import normalize_ai_mutations_policy
+
 from app.schemas.tenant import (
     ClinicCreate,
     BranchCreate,
@@ -46,10 +50,33 @@ async def get_tenant(db: AsyncSession, tenant_id: uuid.UUID) -> Tenant | None:
 
 
 async def get_tenant_by_slug(db: AsyncSession, slug: str) -> Tenant | None:
-    r = await db.execute(
-        select(Tenant).where(Tenant.slug == slug, Tenant.is_active == True)
-    )
-    return r.scalar_one_or_none()
+    """Match tenant slug with Unicode NFC/NFD variants (URLs and DB may differ in normalization)."""
+    if not slug or not str(slug).strip():
+        return None
+    raw = str(slug).strip()
+    nfc = unicodedata.normalize("NFC", raw)
+    nfd = unicodedata.normalize("NFD", raw)
+    variants = list(dict.fromkeys([raw, nfc, nfd]))
+    r = await db.execute(select(Tenant).where(Tenant.slug.in_(variants), Tenant.is_active == True).limit(1))
+    return r.scalars().first()
+
+
+async def patch_tenant_settings(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    ai_appointments_mutations: str | None = None,
+) -> Tenant | None:
+    """Merge known keys into tenant.settings."""
+    tenant = await get_tenant(db, tenant_id)
+    if not tenant:
+        return None
+    s = dict(tenant.settings) if isinstance(tenant.settings, dict) else {}
+    if ai_appointments_mutations is not None:
+        s["ai_appointments_mutations"] = normalize_ai_mutations_policy(ai_appointments_mutations)
+    tenant.settings = s
+    flag_modified(tenant, "settings")
+    await db.flush()
+    return tenant
 
 
 async def list_clinics(db: AsyncSession, tenant_id: uuid.UUID):
@@ -78,6 +105,15 @@ async def get_clinic(db: AsyncSession, clinic_id: uuid.UUID, tenant_id: uuid.UUI
     return r.scalar_one_or_none()
 
 
+async def delete_clinic(db: AsyncSession, clinic_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
+    clinic = await get_clinic(db, clinic_id, tenant_id)
+    if not clinic:
+        return False
+    await db.delete(clinic)
+    await db.flush()
+    return True
+
+
 async def create_branch(db: AsyncSession, tenant_id: uuid.UUID, data: BranchCreate) -> Branch:
     clinic = await get_clinic(db, data.clinic_id, tenant_id)
     if not clinic:
@@ -100,10 +136,18 @@ async def create_branch(db: AsyncSession, tenant_id: uuid.UUID, data: BranchCrea
     return branch
 
 
-async def list_branches(db: AsyncSession, tenant_id: uuid.UUID, clinic_id: uuid.UUID | None = None):
+async def list_branches(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    clinic_id: uuid.UUID | None = None,
+    *,
+    skip: int = 0,
+    limit: int = 200,
+):
     q = select(Branch).where(Branch.tenant_id == tenant_id)
     if clinic_id is not None:
         q = q.where(Branch.clinic_id == clinic_id)
+    q = q.offset(skip).limit(limit)
     r = await db.execute(q)
     return list(r.scalars().all())
 
@@ -166,9 +210,13 @@ async def create_doctor(db: AsyncSession, tenant_id: uuid.UUID, data: DoctorCrea
     return doctor
 
 
-async def list_doctors(db: AsyncSession, tenant_id: uuid.UUID):
+async def list_doctors(db: AsyncSession, tenant_id: uuid.UUID, *, skip: int = 0, limit: int = 200):
     r = await db.execute(
-        select(Doctor).where(Doctor.tenant_id == tenant_id).options(selectinload(Doctor.branches))
+        select(Doctor)
+        .where(Doctor.tenant_id == tenant_id)
+        .options(selectinload(Doctor.branches))
+        .offset(skip)
+        .limit(limit)
     )
     return list(r.scalars().all())
 
@@ -254,8 +302,10 @@ async def create_service(db: AsyncSession, tenant_id: uuid.UUID, data: ServiceCr
     return service
 
 
-async def list_services(db: AsyncSession, tenant_id: uuid.UUID):
-    r = await db.execute(select(Service).where(Service.tenant_id == tenant_id))
+async def list_services(db: AsyncSession, tenant_id: uuid.UUID, *, skip: int = 0, limit: int = 200):
+    r = await db.execute(
+        select(Service).where(Service.tenant_id == tenant_id).offset(skip).limit(limit)
+    )
     return list(r.scalars().all())
 
 
@@ -436,12 +486,14 @@ async def create_holiday(db: AsyncSession, tenant_id: uuid.UUID, data: HolidayCr
 # --- Booking scenarios ---
 
 
-async def list_scenarios(db: AsyncSession, tenant_id: uuid.UUID):
+async def list_scenarios(db: AsyncSession, tenant_id: uuid.UUID, *, skip: int = 0, limit: int = 200):
     r = await db.execute(
         select(BookingScenario)
         .where(BookingScenario.tenant_id == tenant_id)
         .options(selectinload(BookingScenario.steps).selectinload(ScenarioStep.service))
         .order_by(BookingScenario.sort_order, BookingScenario.name)
+        .offset(skip)
+        .limit(limit)
     )
     return list(r.scalars().unique().all())
 

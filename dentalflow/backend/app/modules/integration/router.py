@@ -4,7 +4,7 @@ from dataclasses import asdict
 from secrets import compare_digest
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -49,6 +49,7 @@ router = APIRouter()
 @router.get("/whatsapp-web/bridge-config")
 async def whatsapp_web_bridge_config_route(
     request: Request,
+    tenant_id: UUID = Query(..., description="Tenant that owns the WhatsApp Cloud integration"),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -73,6 +74,7 @@ async def whatsapp_web_bridge_config_route(
     r = await db.execute(
         select(Integration)
         .where(
+            Integration.tenant_id == tenant_id,
             Integration.provider == "whatsapp",
             Integration.status == "active",
         )
@@ -353,6 +355,43 @@ async def whatsapp_web_inbound_route(
     return JSONResponse(content={"ok": True, "enqueued_job_id": str(job.id)}, status_code=status.HTTP_202_ACCEPTED)
 
 
+@router.post("/whatsapp-web/transcribe")
+async def whatsapp_web_transcribe_route(
+    request: Request,
+    audio: UploadFile = File(...),
+    language: str | None = Form(None),
+):
+    """
+    STT for WhatsApp Web bridge: multipart audio, same auth as /whatsapp-web/inbound.
+    """
+    got = (request.headers.get("X-WhatsApp-Web-Secret") or "").strip()
+    expected = (settings.whatsapp_web_inbound_secret or "").strip()
+    if not expected or not got or not compare_digest(got, expected):
+        integration_webhook_auth_fail_total.labels(provider="whatsapp_web").inc()
+        return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": "Forbidden"})
+
+    raw = await audio.read()
+    if len(raw) > int(settings.transcription_max_bytes):
+        return JSONResponse(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            content={"detail": "Audio file too large"},
+        )
+    filename = (audio.filename or "voice.ogg").strip() or "voice.ogg"
+    try:
+        from app.modules.transcription.service import transcribe_audio
+
+        text = await transcribe_audio(raw, filename, audio.content_type, language)
+    except ValueError as e:
+        msg = str(e)
+        if "openai_api_key" in msg:
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"detail": "Transcription is not configured"},
+            )
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": msg})
+    return {"text": text or ""}
+
+
 @router.get("/webhook/whatsapp")
 async def whatsapp_webhook_verify(
     request: Request,
@@ -365,9 +404,17 @@ async def whatsapp_webhook_verify(
     # If WHATSAPP_VERIFY_TOKEN is not configured, allow any verify_token to pass
     # so the webhook can be verified quickly during local/LAN testing.
     if mode == "subscribe" and challenge:
-        if not settings.whatsapp_verify_token and settings.environment != "production":
-            return PlainTextResponse(content=challenge or "")
-        if token and settings.whatsapp_verify_token and token == settings.whatsapp_verify_token:
+        vt = (settings.whatsapp_verify_token or "").strip()
+        if not vt:
+            return JSONResponse(
+                content={"detail": "WHATSAPP_VERIFY_TOKEN is not configured"},
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if (
+            token
+            and len(token) == len(vt)
+            and compare_digest(token, vt)
+        ):
             return PlainTextResponse(content=challenge or "")
     return JSONResponse(content={"detail": "Forbidden"}, status_code=status.HTTP_403_FORBIDDEN)
 
@@ -487,14 +534,17 @@ async def telegram_webhook(
     from app.core.crypto import decrypt_secret
 
     cfg = integration.config or {}
-    expected_secret = ""
     try:
         expected_secret = decrypt_secret(cfg.get("secret_token_encrypted") or "")
     except Exception:
         integration_decrypt_fail_total.labels(provider="telegram").inc()
-        expected_secret = ""
+        integration_webhook_auth_fail_total.labels(provider="telegram").inc()
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={"detail": "Webhook secret unavailable; cannot verify request"},
+        )
     header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
-    if expected_secret and header_secret != expected_secret:
+    if not expected_secret or header_secret != expected_secret:
         integration_webhook_auth_fail_total.labels(provider="telegram").inc()
         return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": "Invalid secret token"})
 
@@ -527,7 +577,7 @@ async def telegram_webhook(
         queue_name="inbound_processing",
         external_event_id=inbound.external_event_id,
         correlation_id=getattr(request.state, "request_id", None),
-        payload_sanitized={"text_preview": inbound.text[:200]},
+        payload_sanitized={"text_preview": (inbound.text or "[voice]")[:200]},
         headers_subset={"from_user_id": inbound.from_user_id},
     )
     process_telegram_inbound_job.apply_async(

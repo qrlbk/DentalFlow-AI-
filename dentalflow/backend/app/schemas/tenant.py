@@ -10,9 +10,16 @@ class TenantResponse(BaseModel):
     slug: str
     plan: str
     is_active: bool
+    ai_appointments_mutations: str | None = None
 
     class Config:
         from_attributes = True
+
+
+class TenantSettingsPatch(BaseModel):
+    """Partial settings stored on tenants.settings (JSONB)."""
+
+    ai_appointments_mutations: str | None = None
 
 
 class ClinicCreate(BaseModel):

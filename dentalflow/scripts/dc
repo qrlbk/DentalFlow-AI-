@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Use this if builds fail with: docker-credential-desktop: executable file not found in $PATH
+# Usage: ./scripts/dc up -d --build   (from dentalflow/)
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export DOCKER_CONFIG="${ROOT}/docker/credential-helper"
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  exec docker compose "$@"
+fi
+if command -v docker-compose >/dev/null 2>&1; then
+  exec docker-compose "$@"
+fi
+echo "Install Docker Desktop and ensure 'docker compose' or 'docker-compose' is available." >&2
+exit 1

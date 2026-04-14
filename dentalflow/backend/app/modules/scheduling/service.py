@@ -28,6 +28,15 @@ from app.modules.tenant.service import (
 )
 
 
+def _as_naive_utc(dt: datetime | None) -> datetime | None:
+    """Appointment.start_at is stored without tzinfo; asyncpg rejects mixing aware/naive in WHERE."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def _appointment_lock_key(doctor_id: uuid.UUID, start_at: datetime) -> int:
     """Stable bigint for pg_advisory_xact_lock (same doctor+slot => same key)."""
     raw = f"{doctor_id}{start_at.isoformat()}".encode()
@@ -368,7 +377,7 @@ async def create_appointment(
         service_id=data.service_id,
         start_at=data.start_at,
         end_at=end_at,
-        status=AppointmentStatus.PENDING_CONFIRMATION,
+        status=AppointmentStatus.CONFIRMED,
         idempotency_key=data.idempotency_key,
         source=data.source,
         created_by=user_id,  # None for widget/API without user
@@ -393,6 +402,7 @@ async def create_appointment(
     db.add(reminder_2h)
     await db.flush()
     await emit_event(db, tenant_id, "appointment_created", "appointment", appointment.id, None)
+    await emit_event(db, tenant_id, "appointment_confirmed", "appointment", appointment.id, None)
     send_booking_confirmation.delay(str(appointment.id), str(tenant_id))
     return appointment
 
@@ -419,9 +429,9 @@ async def list_appointments(
     if status is not None:
         q = q.where(Appointment.status == AppointmentStatus(status))
     if from_date is not None:
-        q = q.where(Appointment.start_at >= from_date)
+        q = q.where(Appointment.start_at >= _as_naive_utc(from_date))
     if to_date is not None:
-        q = q.where(Appointment.start_at <= to_date)
+        q = q.where(Appointment.start_at <= _as_naive_utc(to_date))
     q = q.order_by(Appointment.start_at.desc()).offset((page - 1) * size).limit(size)
     r = await db.execute(q)
     return list(r.scalars().all())

@@ -1,40 +1,40 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+/** Ensure tenant analytics and other `/api/v1/*` calls hit FastAPI (not 404 on `/analytics/...`). */
+function normalizeApiBase(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "http://localhost:8000/api/v1";
+  return trimmed.endsWith("/api/v1") ? trimmed : `${trimmed}/api/v1`;
+}
 
-// Optional agent debug ingestion endpoint.
-// When not configured, we don't emit any browser-side requests to avoid CORS/no-service noise.
+export const API_BASE = normalizeApiBase(process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1");
+
 const AGENT_INGEST_URL = process.env.NEXT_PUBLIC_AGENT_INGEST_URL;
 
-// #region agent log
-function agentLog(runId: string, hypothesisId: string, location: string, message: string, data: Record<string, unknown>) {
+function agentLog(
+  runId: string,
+  hypothesisId: string,
+  location: string,
+  message: string,
+  data: Record<string, unknown>
+) {
+  if (process.env.NODE_ENV === "production") return;
   try {
     if (!AGENT_INGEST_URL) return;
     fetch(`${AGENT_INGEST_URL}/ingest/51c6409b-6740-4708-a0e9-479bfbaef131`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Debug-Session-Id": "cfbe1e",
-      },
-      body: JSON.stringify({
-        sessionId: "cfbe1e",
-        runId,
-        hypothesisId,
-        location,
-        message,
-        data,
-        timestamp: Date.now(),
-      }),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runId, hypothesisId, location, message, data, timestamp: Date.now() }),
     }).catch(() => {});
   } catch {
-    // ignore logging errors
+    // ignore
   }
 }
-// #endregion
 
-async function refreshAndRetry(path: string, init: RequestInit): Promise<Response> {
-  agentLog("pre-fix", "H1", "src/lib/api.ts:refreshAndRetry", "refresh call", {
-    apiBase: API_BASE,
-    path,
-  });
+async function refreshAndRetry(
+  path: string,
+  init: RequestInit,
+  credentials: RequestCredentials
+): Promise<Response> {
+  agentLog("refresh", "H1", "api:refreshAndRetry", "refresh", { path });
   const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -45,24 +45,26 @@ async function refreshAndRetry(path: string, init: RequestInit): Promise<Respons
     const { useAuthStore } = await import("@/stores/authStore");
     useAuthStore.getState().logout();
     const callbackUrl = typeof window !== "undefined" ? encodeURIComponent(window.location.pathname + window.location.search) : "";
-    if (typeof window !== "undefined") window.location.href = `/login?callbackUrl=${callbackUrl}`;
+    if (typeof window !== "undefined") {
+      const seg = window.location.pathname.split("/").filter(Boolean)[0];
+      const locales = ["ru", "en", "kk"] as const;
+      const prefix = seg && locales.includes(seg as (typeof locales)[number]) ? `/${seg}` : "";
+      window.location.href = `${prefix}/login?callbackUrl=${callbackUrl}`;
+    }
     throw new Error("Session expired");
   }
   const retryHeaders = { ...(init.headers as Record<string, string>) };
   delete retryHeaders.Authorization;
-  return fetch(`${API_BASE}${path}`, { ...init, headers: retryHeaders, credentials: "include" });
+  return fetch(`${API_BASE}${path}`, { ...init, headers: retryHeaders, credentials });
 }
 
 export async function api<T>(
   path: string,
-  options: RequestInit & { token?: string; _retried?: boolean } = {}
+  options: RequestInit & { token?: string; _retried?: boolean; public?: boolean } = {}
 ): Promise<T> {
-  const { token, _retried, ...init } = options;
-  agentLog("pre-fix", "H1", "src/lib/api.ts:api", "api call", {
-    apiBase: API_BASE,
-    path,
-    hasToken: !!token,
-  });
+  const { token, _retried, public: isPublic, ...init } = options;
+  const credentials: RequestCredentials = isPublic ? "omit" : "include";
+  agentLog("api", "H1", "api:call", path, { hasToken: !!token });
   const headers: HeadersInit = {
     "Content-Type": "application/json",
     ...(init.headers as Record<string, string>),
@@ -73,20 +75,50 @@ export async function api<T>(
   let res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers,
-    credentials: "include",
+    credentials,
   });
-  if (res.status === 401 && !_retried) {
-    res = await refreshAndRetry(path, { ...init, headers });
+  if (res.status === 401 && !_retried && !isPublic) {
+    res = await refreshAndRetry(path, { ...init, headers }, credentials);
   }
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error((err as { detail?: string }).detail || res.statusText);
+    const err = await res.json().catch(() => ({})) as {
+      detail?: string | unknown;
+      code?: string;
+    };
+    let msg = res.statusText;
+    if (typeof err.detail === "string") {
+      msg = err.detail;
+    } else if (Array.isArray(err.detail)) {
+      msg = JSON.stringify(err.detail);
+    }
+    const e = new Error(msg);
+    if (err.code) (e as Error & { code?: string }).code = err.code;
+    throw e;
   }
-  return res.json();
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  const text = await res.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }
 
 function withAuth(token: string | null) {
   return token ? { token } : {};
+}
+
+/** Matches GET /auth/me (auth router UserResponse). */
+export interface AuthMeResponse {
+  id: string;
+  email: string;
+  role: string;
+  tenant_id: string | null;
+  branch_id: string | null;
+  is_active: boolean;
+  ban_until: string | null;
+  ban_reason: string | null;
 }
 
 export const authApi = {
@@ -112,7 +144,7 @@ export const authApi = {
       body: JSON.stringify({}),
       _retried: true,
     }),
-  me: (token: string) => api<{ id: string; email: string; role: string }>("/auth/me", { token }),
+  me: (token: string) => api<AuthMeResponse>("/auth/me", { ...withAuth(token) }),
   forgotPassword: (email: string) =>
     api<{ message: string }>("/auth/forgot-password", {
       method: "POST",
@@ -301,6 +333,16 @@ export const appointmentsApi = {
       body: JSON.stringify(data),
       ...withAuth(token),
     }),
+  complete: (token: string, appointmentId: string) =>
+    api<AppointmentResponse>(`/appointments/${appointmentId}/complete`, {
+      method: "PATCH",
+      ...withAuth(token),
+    }),
+  noShow: (token: string, appointmentId: string) =>
+    api<AppointmentResponse>(`/appointments/${appointmentId}/no-show`, {
+      method: "PATCH",
+      ...withAuth(token),
+    }),
 };
 
 // Tenant (clinics, branches, doctors, services)
@@ -393,6 +435,9 @@ export interface DashboardResponse {
   lost_lead_rate: number;
   slot_offer_to_confirm_rate: number | null;
   ai_containment_rate: number | null;
+  appointments_completed: number;
+  appointments_no_show: number;
+  visit_outcome_rate: number | null;
 }
 
 export const analyticsApi = {
@@ -424,25 +469,56 @@ export interface TenantMeResponse {
   slug: string;
   plan: string;
   is_active: boolean;
+  ai_appointments_mutations?: string | null;
 }
 
 export const tenantApi = {
   me: (token: string) => api<TenantMeResponse>("/tenants/me", withAuth(token)),
+  patchSettings: (token: string, data: { ai_appointments_mutations?: string }) =>
+    api<TenantMeResponse>("/tenants/me/settings", {
+      method: "PATCH",
+      body: JSON.stringify(data),
+      ...withAuth(token),
+    }),
   clinics: (token: string) => api<ClinicResponse[]>("/clinics", withAuth(token)),
   createClinic: (token: string, data: { name: string; address?: string; phone?: string }) =>
     api<ClinicResponse>("/clinics", { method: "POST", body: JSON.stringify(data), ...withAuth(token) }),
-  branches: (token: string, clinicId?: string) => {
-    const q = clinicId ? `?clinic_id=${clinicId}` : "";
+  deleteClinic: (token: string, clinicId: string) =>
+    api<void>(`/clinics/${clinicId}`, { method: "DELETE", ...withAuth(token) }),
+  branches: (token: string, clinicId?: string, pagination?: { skip?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (clinicId) sp.set("clinic_id", clinicId);
+    if (pagination?.skip != null) sp.set("skip", String(pagination.skip));
+    if (pagination?.limit != null) sp.set("limit", String(pagination.limit));
+    const q = sp.toString() ? `?${sp}` : "";
     return api<BranchResponse[]>(`/branches${q}`, withAuth(token));
   },
   createBranch: (token: string, data: { clinic_id: string; name: string; address?: string; timezone?: string }) =>
     api<BranchResponse>("/branches", { method: "POST", body: JSON.stringify(data), ...withAuth(token) }),
-  doctors: (token: string) => api<DoctorResponse[]>("/doctors", withAuth(token)),
+  deleteBranch: (token: string, branchId: string) =>
+    api<void>(`/branches/${branchId}`, { method: "DELETE", ...withAuth(token) }),
+  doctors: (token: string, pagination?: { skip?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (pagination?.skip != null) sp.set("skip", String(pagination.skip));
+    if (pagination?.limit != null) sp.set("limit", String(pagination.limit));
+    const q = sp.toString() ? `?${sp}` : "";
+    return api<DoctorResponse[]>(`/doctors${q}`, withAuth(token));
+  },
   createDoctor: (token: string, data: { full_name: string; specialization?: string; branch_ids: string[]; is_active?: boolean }) =>
     api<DoctorResponse>("/doctors", { method: "POST", body: JSON.stringify(data), ...withAuth(token) }),
-  services: (token: string) => api<ServiceResponse[]>("/services", withAuth(token)),
+  deleteDoctor: (token: string, doctorId: string) =>
+    api<void>(`/doctors/${doctorId}`, { method: "DELETE", ...withAuth(token) }),
+  services: (token: string, pagination?: { skip?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (pagination?.skip != null) sp.set("skip", String(pagination.skip));
+    if (pagination?.limit != null) sp.set("limit", String(pagination.limit));
+    const q = sp.toString() ? `?${sp}` : "";
+    return api<ServiceResponse[]>(`/services${q}`, withAuth(token));
+  },
   createService: (token: string, data: { name: string; duration_minutes: number; buffer_minutes?: number; price?: number }) =>
     api<ServiceResponse>("/services", { method: "POST", body: JSON.stringify(data), ...withAuth(token) }),
+  deleteService: (token: string, serviceId: string) =>
+    api<void>(`/services/${serviceId}`, { method: "DELETE", ...withAuth(token) }),
   serviceAvailability: (token: string, params?: { service_id?: string; doctor_id?: string; branch_id?: string }) => {
     const sp = new URLSearchParams();
     if (params?.service_id) sp.set("service_id", params.service_id);
@@ -474,8 +550,13 @@ export const tenantApi = {
     }),
   deleteWorkingHours: (token: string, id: string) =>
     api(`/working-hours/${id}`, { method: "DELETE", ...withAuth(token) }),
-  scenarios: (token: string) =>
-    api<ScenarioResponse[]>("/scenarios", withAuth(token)),
+  scenarios: (token: string, pagination?: { skip?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (pagination?.skip != null) sp.set("skip", String(pagination.skip));
+    if (pagination?.limit != null) sp.set("limit", String(pagination.limit));
+    const q = sp.toString() ? `?${sp}` : "";
+    return api<ScenarioResponse[]>(`/scenarios${q}`, withAuth(token));
+  },
   createScenario: (token: string, data: ScenarioCreatePayload) =>
     api<ScenarioResponse>("/scenarios", { method: "POST", body: JSON.stringify(data), ...withAuth(token) }),
   updateScenario: (token: string, scenarioId: string, data: ScenarioUpdatePayload) =>
@@ -515,7 +596,7 @@ export const usersApi = {
   },
   create: (token: string, data: { email: string; password: string; role: string; branch_id?: string }) =>
     api<UserResponse>("/users", { method: "POST", body: JSON.stringify(data), ...withAuth(token) }),
-  update: (token: string, userId: string, data: { role?: string; branch_id?: string; is_active?: boolean }) =>
+  update: (token: string, userId: string, data: { role?: string; branch_id?: string | null; is_active?: boolean }) =>
     api<UserResponse>(`/users/${userId}`, { method: "PATCH", body: JSON.stringify(data), ...withAuth(token) }),
   deactivate: (token: string, userId: string) =>
     api(`/users/${userId}`, { method: "DELETE", ...withAuth(token) }),
@@ -653,16 +734,34 @@ export const widgetApi = {
     api<{ session_token: string; clinic_name: string; welcome_message: string }>("/widget/init", {
       method: "POST",
       body: JSON.stringify({ tenant_slug: tenantSlug }),
+      public: true,
     }),
   sendMessage: (sessionToken: string, text: string) =>
     api<{ message_id: string; ai_response?: string | null; status: string }>("/widget/messages", {
       method: "POST",
       body: JSON.stringify({ session_token: sessionToken, text }),
+      public: true,
     }),
   getMessages: (sessionToken: string) =>
     api<{ messages: { id: string; sender_type: string; text: string; created_at: string }[] }>(
-      `/widget/messages?session_token=${encodeURIComponent(sessionToken)}`
+      `/widget/messages?session_token=${encodeURIComponent(sessionToken)}`,
+      { public: true }
     ),
   getStatus: (sessionToken: string) =>
-    api<{ status: string; typing: boolean }>(`/widget/status?session_token=${encodeURIComponent(sessionToken)}`),
+    api<{ status: string; typing: boolean }>(`/widget/status?session_token=${encodeURIComponent(sessionToken)}`, {
+      public: true,
+    }),
+  transcribe: async (sessionToken: string, blob: Blob, filename: string, language?: string | null) => {
+    const form = new FormData();
+    form.append("session_token", sessionToken);
+    form.append("audio", blob, filename);
+    if (language) form.append("language", language);
+    const res = await fetch(`${API_BASE}/widget/transcribe`, { method: "POST", body: form, credentials: "omit" });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { detail?: string };
+      const msg = typeof err.detail === "string" ? err.detail : res.statusText;
+      throw new Error(msg);
+    }
+    return res.json() as Promise<{ text: string }>;
+  },
 };

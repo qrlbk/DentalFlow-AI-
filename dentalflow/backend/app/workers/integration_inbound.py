@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.core.pubsub import inbox_channel, publish
-from app.core.database import async_session_factory
+from app.core.database import apply_rls_tenant, async_session_factory
 from app.models.client import Client
 from app.core.retry_policy import compute_backoff_with_jitter, is_retryable_exception
 from app.models.conversation import Conversation
@@ -34,7 +34,8 @@ from app.modules.integration.telegram import TelegramInboundMessage
 from app.modules.integration import service as integration_service
 from app.modules.ai.pipeline import run_inbound_pipeline
 from app.modules.ai.context import build_ai_context
-from app.modules.ai.service import widget_agent_reply
+from app.modules.ai.service import widget_agent_reply, record_ai_run
+from app.modules.ai_mutations.service import handle_ai_mutation_flow
 from app.workers.async_runner import run_async_task
 from app.workers.celery_app import celery_app
 from app.core.config import settings
@@ -125,7 +126,7 @@ async def _build_messenger_reply_with_mode(
         return _telegram_followup_from_pipeline(pipeline_result), escalated
 
     integ = await integration_service.get_integration_by_provider(db, tenant_uuid, channel)
-    mode, memory_turns, _confirm_mode = integration_service.telegram_ai_settings_from_config(
+    mode, memory_turns, _confirm_mode, mutation_policy = integration_service.telegram_ai_settings_from_config(
         integ.config if integ else {}
     )
 
@@ -145,6 +146,33 @@ async def _build_messenger_reply_with_mode(
     booking_source = "telegram" if channel == "telegram" else "whatsapp"
 
     active_session = await get_active_booking_session(db, conv.id, tenant_uuid)
+    if not (active_session and active_session.slots):
+        mut_reply, mut_handled = await handle_ai_mutation_flow(
+            db,
+            tenant_uuid,
+            conv,
+            conv.client_id,
+            message_text,
+            mutation_policy,
+            intent,
+            confidence,
+            channel,
+            source_message_id,
+        )
+        if mut_handled:
+            await record_ai_run(
+                db,
+                tenant_id=tenant_uuid,
+                conversation_id=conv.id,
+                task_type="mutation_flow",
+                input_payload={"text": message_text, "intent": intent},
+                output_payload={"handled": True},
+                confidence_score=confidence,
+                escalated_to_human=False,
+                latency_ms=None,
+            )
+            return mut_reply, escalated
+
     if active_session and active_session.slots:
         slot_index = parse_slot_confirmation(message_text, len(active_session.slots))
         if slot_index is not None:
@@ -256,6 +284,7 @@ def run_inbound_ai_pipeline_job(
 
     async def _runner() -> None:
         async with async_session_factory() as db:
+            await apply_rls_tenant(db, tenant_uuid)
             job = await db.get(IntegrationJob, job_uuid)
             if not job:
                 # Nothing to update; still try the pipeline to avoid message loss.

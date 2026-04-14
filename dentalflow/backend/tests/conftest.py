@@ -31,8 +31,10 @@ async def test_engine():
         echo=False,
         pool_pre_ping=True,
     )
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # In CI we run `alembic upgrade head` before pytest so the schema matches migrations.
+    if os.getenv("CI") != "true":
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
     yield engine
     await engine.dispose()
 

@@ -40,3 +40,7 @@ class WidgetSendMessageResponse(BaseModel):
 class WidgetStatusResponse(BaseModel):
     status: str  # "ai" | "human" | "escalated"
     typing: bool = False
+
+
+class WidgetTranscribeResponse(BaseModel):
+    text: str

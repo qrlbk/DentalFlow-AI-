@@ -5,6 +5,7 @@ from collections import deque
 from typing import Deque, Dict, Optional, Tuple
 
 from app.core.config import settings
+from app.core.security import decode_token
 
 # In-memory fallback when Redis is unavailable
 _memory_store: Dict[str, Deque[float]] = {}
@@ -34,7 +35,7 @@ def _endpoint_group(path: str) -> str:
     if path.startswith("/api/v1/auth"):
         # Keep other auth endpoints (refresh/me/logout) on the default bucket.
         return "default"
-    if path == "/api/v1/widget/init":
+    if path == "/api/v1/widget/init" or path == "/api/v1/widget/transcribe":
         return "widget"
     if path.startswith("/api/v1/integration/webhook/whatsapp"):
         return "integration_webhook"
@@ -45,6 +46,41 @@ def _endpoint_group(path: str) -> str:
     if path.startswith("/api/v1/integration/email/inbound"):
         return "integration_webhook"
     return "default"
+
+
+def _raw_access_token(request) -> Optional[str]:
+    auth = request.headers.get("authorization") or request.headers.get("Authorization")
+    if auth and auth.lower().startswith("bearer "):
+        t = auth[7:].strip()
+        if t:
+            return t
+    return request.cookies.get(settings.auth_cookie_access_name)
+
+
+def resolve_rate_limit_target(request, path: str) -> Optional[Tuple[str, int, int]]:
+    """
+    Redis logical key (without rl: prefix), max_requests, window_seconds.
+    None = do not rate limit (health).
+    Authenticated users on the default API bucket get a per-user quota so the SPA
+    can load many parallel resources without sharing one IP-wide counter.
+    """
+    cfg = get_rate_limit_config(path)
+    if cfg is None:
+        return None
+    max_req, window = cfg
+    group = _endpoint_group(path)
+    if group == "default":
+        raw = _raw_access_token(request)
+        if raw:
+            payload = decode_token(raw)
+            if payload and payload.get("type") == "access" and payload.get("sub"):
+                return (
+                    f"u:{payload['sub']}:default",
+                    settings.rate_limit_authenticated_requests,
+                    settings.rate_limit_authenticated_window_seconds,
+                )
+    client_ip = _get_client_ip(request)
+    return (f"i:{client_ip}:{group}", max_req, window)
 
 
 def get_rate_limit_config(path: str) -> Optional[Tuple[int, int]]:

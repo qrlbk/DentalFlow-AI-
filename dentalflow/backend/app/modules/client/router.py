@@ -31,7 +31,7 @@ async def list_clients_route(
     user_id_and_tenant: tuple[str, str] = Depends(require_tenant_access),
     search: str | None = Query(None),
     page: int = Query(1, ge=1),
-    size: int = Query(20, ge=1, le=500),
+    size: int = Query(20, ge=1, le=100),
 ):
     _user_id, tenant_id = user_id_and_tenant
     items, total = await list_clients(db, UUID(tenant_id), search=search, page=page, size=size)

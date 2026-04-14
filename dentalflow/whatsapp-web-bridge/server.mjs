@@ -8,6 +8,7 @@ import QRCode from "qrcode";
 import pino from "pino";
 import makeWASocket, {
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   useMultiFileAuthState,
 } from "@whiskeysockets/baileys";
@@ -21,6 +22,7 @@ const BACKEND_URL = (process.env.BACKEND_URL || "http://backend:8000").replace(/
 let INBOUND_SECRET = process.env.INBOUND_SECRET || "";
 let BRIDGE_API_SECRET = process.env.BRIDGE_API_SECRET || "";
 let WA_PHONE_NUMBER_ID = (process.env.WA_PHONE_NUMBER_ID || "").trim();
+const WHATSAPP_WEB_TENANT_ID = (process.env.WHATSAPP_WEB_TENANT_ID || "").trim();
 const AUTH_ROOT_DIR = process.env.AUTH_DIR || "/data/auth";
 let AUTH_DIR = AUTH_ROOT_DIR;
 
@@ -30,7 +32,10 @@ async function loadBridgeConfigFromBackend() {
     logger.info("WHATSAPP_WEB_BRIDGE_SETUP_TOKEN unset; using INBOUND_SECRET / BRIDGE_API_SECRET / WA_PHONE_NUMBER_ID from env");
     return true;
   }
-  const url = `${BACKEND_URL}/api/v1/integrations/whatsapp-web/bridge-config`;
+  if (!WHATSAPP_WEB_TENANT_ID) {
+    throw new Error("WHATSAPP_WEB_TENANT_ID is required when WHATSAPP_WEB_BRIDGE_SETUP_TOKEN is set");
+  }
+  const url = `${BACKEND_URL}/api/v1/integrations/whatsapp-web/bridge-config?tenant_id=${encodeURIComponent(WHATSAPP_WEB_TENANT_ID)}`;
   const r = await axios.get(url, {
     headers: { "X-WhatsApp-Web-Setup": setup },
     timeout: 30000,
@@ -76,6 +81,27 @@ function extractText(m) {
   if (msg.imageMessage?.caption) return msg.imageMessage.caption;
   if (msg.videoMessage?.caption) return msg.videoMessage.caption;
   return "";
+}
+
+async function transcribeAudioBuffer(buffer, filename, mimeType) {
+  if (!INBOUND_SECRET) {
+    throw new Error("INBOUND_SECRET not set");
+  }
+  const url = `${BACKEND_URL}/api/v1/integrations/whatsapp-web/transcribe`;
+  const type = mimeType || "audio/ogg";
+  const form = new FormData();
+  form.append("audio", new Blob([buffer], { type }), filename || "voice.ogg");
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "X-WhatsApp-Web-Secret": INBOUND_SECRET },
+    body: form,
+  });
+  if (!r.ok) {
+    const detail = await r.text();
+    throw new Error(`transcribe ${r.status}: ${detail}`);
+  }
+  const j = await r.json();
+  return String((j && j.text) || "").trim();
 }
 
 async function forwardInbound({ waMessageId, fromPhone, text, senderName }) {
@@ -172,8 +198,27 @@ async function startSocket() {
       const remoteJid = m.key.remoteJid || "";
       if (!remoteJid || remoteJid.endsWith("@g.us")) continue;
       const from = remoteJid.split("@")[0]?.replace(/\D/g, "") || "";
-      const text = extractText(m).trim();
       if (!from) continue;
+      let text = extractText(m).trim();
+      const audioMsg = m.message?.audioMessage;
+      if (!text && audioMsg && sock) {
+        try {
+          const buffer = await downloadMediaMessage(
+            m,
+            "buffer",
+            {},
+            { logger, reuploadRequest: sock.updateMediaMessage },
+          );
+          const mime = audioMsg.mimetype || "audio/ogg";
+          let ext = "ogg";
+          if (mime.includes("mpeg")) ext = "mp3";
+          else if (mime.includes("wav")) ext = "wav";
+          else if (mime.includes("mp4") || mime.includes("m4a")) ext = "m4a";
+          text = await transcribeAudioBuffer(Buffer.from(buffer), `voice.${ext}`, mime);
+        } catch (e) {
+          logger.error({ err: e.message, from }, "voice download/transcribe failed");
+        }
+      }
       if (!text) continue;
       const waMessageId = m.key.id || `web-${Date.now()}`;
       const senderName = m.pushName || null;

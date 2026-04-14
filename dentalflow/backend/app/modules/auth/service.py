@@ -20,10 +20,13 @@ from app.core.exceptions import UnauthorizedError, NotFoundError
 
 def _slugify(name: str) -> str:
     import re
+    import unicodedata
+
     s = name.lower().strip()
     s = re.sub(r"[^\w\s-]", "", s)
     s = re.sub(r"[-\s]+", "-", s)
-    return s[:100] or "clinic"
+    s = (s[:100] or "clinic").strip()
+    return unicodedata.normalize("NFC", s)
 
 
 async def register_clinic(db: AsyncSession, data: RegisterClinicRequest) -> tuple[User, Tenant]:

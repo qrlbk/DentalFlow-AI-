@@ -3,6 +3,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from secrets import compare_digest
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -11,11 +13,9 @@ from sqlalchemy import text
 from .core.config import settings
 from .core.redis_client import init_redis, close_redis, get_redis
 from .core.rate_limit import (
-    _get_client_ip,
-    get_rate_limit_config,
     is_rate_limited,
     is_rate_limited_redis,
-    _endpoint_group,
+    resolve_rate_limit_target,
 )
 from .core.exceptions import (
     AppException,
@@ -119,19 +119,16 @@ def _is_origin_allowed(origin: str) -> bool:
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Redis-based rate limit per IP and endpoint group. Auth/widget have stricter limits. 429 when exceeded."""
+    """Redis sliding-window limits: auth-sensitive and widget groups by IP; default API uses per-user quota when JWT is valid (else IP), so dashboards do not share one 200/min counter."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
         if request.method == "OPTIONS":
             return await call_next(request)
         path = request.url.path
-        config = get_rate_limit_config(path)
-        if config is None:
+        resolved = resolve_rate_limit_target(request, path)
+        if resolved is None:
             return await call_next(request)
-        max_requests, window_seconds = config
-        client_ip = _get_client_ip(request)
-        group = _endpoint_group(path)
-        key = f"{client_ip}:{group}"
+        key, max_requests, window_seconds = resolved
         redis = getattr(request.app.state, "redis", None)
         if redis is not None:
             limited, retry_after = await is_rate_limited_redis(
@@ -271,11 +268,23 @@ async def health(request: Request):
 
 
 @app.get("/metrics")
-async def metrics():
-    """Prometheus-compatible metrics."""
+async def metrics(request: Request):
+    """Prometheus-compatible metrics. Protected when METRICS_TOKEN is set."""
+    tok = (settings.metrics_token or "").strip()
+    if tok:
+        auth = request.headers.get("Authorization") or ""
+        bearer = auth[7:] if auth.startswith("Bearer ") else ""
+        header_tok = request.headers.get("X-Metrics-Token") or ""
+        ok = False
+        if bearer and len(bearer) == len(tok) and compare_digest(bearer, tok):
+            ok = True
+        elif header_tok and len(header_tok) == len(tok) and compare_digest(header_tok, tok):
+            ok = True
+        if not ok:
+            return JSONResponse(status_code=403, content={"detail": "Forbidden", "code": "metrics_auth"})
+
     from prometheus_client import REGISTRY, generate_latest, CONTENT_TYPE_LATEST
 
-    # Ensure circuit breaker metrics are collected on each scrape
     collect_circuit_breaker_metrics()
     output = generate_latest(REGISTRY)
     return Response(content=output, media_type=CONTENT_TYPE_LATEST)

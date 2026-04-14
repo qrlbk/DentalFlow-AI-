@@ -16,6 +16,9 @@ interface WidgetContainerProps {
   messages: WidgetMessage[];
   onSend: (text: string) => void | Promise<void>;
   sending?: boolean;
+  sessionToken?: string | null;
+  sttLanguage?: string | null;
+  onTranscribeError?: (message: string) => void;
 }
 
 export function WidgetContainer({
@@ -24,6 +27,9 @@ export function WidgetContainer({
   messages,
   onSend,
   sending = false,
+  sessionToken,
+  sttLanguage,
+  onTranscribeError,
 }: WidgetContainerProps) {
   const senderMap = (s: string): ChatBubbleSender =>
     s === "client" ? "client" : s === "ai" ? "ai" : "human";
@@ -48,7 +54,13 @@ export function WidgetContainer({
           <ChatBubble text="..." sender="ai" className="opacity-70" />
         )}
       </div>
-      <ChatInput onSend={onSend} disabled={sending} />
+      <ChatInput
+        onSend={onSend}
+        disabled={sending}
+        sessionToken={sessionToken}
+        sttLanguage={sttLanguage}
+        onTranscribeError={onTranscribeError}
+      />
     </div>
   );
 }

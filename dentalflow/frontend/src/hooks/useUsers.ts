@@ -3,10 +3,15 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { usersApi, type UserResponse } from "@/lib/api";
 
-export function useUsers(params?: { page?: number; size?: number }) {
+export function useUsers(
+  params?: { page?: number; size?: number },
+  options?: { enabled?: boolean }
+) {
   return useQuery<UserResponse[]>({
     queryKey: ["users", params],
     queryFn: () => usersApi.list("", params),
+    enabled: options?.enabled ?? true,
+    retry: false,
   });
 }
 
@@ -24,8 +29,13 @@ export function useCreateUserMutation() {
 export function useUpdateUserMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ userId, data }: { userId: string; data: { role?: string; is_active?: boolean } }) =>
-      usersApi.update("", userId, data),
+    mutationFn: ({
+      userId,
+      data,
+    }: {
+      userId: string;
+      data: { role?: string; branch_id?: string | null; is_active?: boolean };
+    }) => usersApi.update("", userId, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["users"] });
     },

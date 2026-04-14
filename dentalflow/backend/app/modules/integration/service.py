@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.database import apply_rls_tenant
 from app.core.crypto import decrypt_secret, encrypt_secret, mask_secret
 from app.core.pubsub import publish, inbox_channel
 from app.models.integration import Integration
@@ -29,11 +30,16 @@ from app.modules.conversation.service import (
 from app.modules.analytics.service import emit_event
 from app.models.enums import MessageSenderType
 from app.modules.integration.whatsapp import (
+    download_whatsapp_cloud_media,
     parse_webhook_payload,
     WAInboundMessage,
     WAStatusUpdate,
 )
-from app.modules.integration.telegram import TelegramInboundMessage
+from app.modules.integration.telegram import (
+    TelegramInboundMessage,
+    download_telegram_file_bytes,
+)
+from app.core.ai_mutation_policy import normalize_ai_mutations_policy
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +116,13 @@ def _encrypt_provider_config(provider: str, config: dict, existing_config: dict 
         ).strip().lower()
         if booking_confirm_mode != "always_confirm":
             booking_confirm_mode = "always_confirm"
+        ai_mut = normalize_ai_mutations_policy(
+            str(
+                config.get("ai_appointments_mutations")
+                or existing_cfg.get("ai_appointments_mutations")
+                or "off"
+            )
+        )
         return {
             "phone_number_id": wa.phone_number_id,
             "access_token_encrypted": encrypt_secret(wa.access_token),
@@ -118,6 +131,7 @@ def _encrypt_provider_config(provider: str, config: dict, existing_config: dict 
             "ai_mode": ai_mode,
             "memory_turns": memory_turns,
             "booking_confirm_mode": booking_confirm_mode,
+            "ai_appointments_mutations": ai_mut,
             "encryption_version": "v1",
             "key_id": settings.integration_crypto_key_id,
         }
@@ -145,6 +159,13 @@ def _encrypt_provider_config(provider: str, config: dict, existing_config: dict 
         ).strip().lower()
         if booking_confirm_mode != "always_confirm":
             booking_confirm_mode = "always_confirm"
+        ai_mut = normalize_ai_mutations_policy(
+            str(
+                config.get("ai_appointments_mutations")
+                or existing_cfg.get("ai_appointments_mutations")
+                or "off"
+            )
+        )
         tg = TelegramIntegrationConfig.model_validate(
             {
                 "bot_token": bot_token,
@@ -157,6 +178,7 @@ def _encrypt_provider_config(provider: str, config: dict, existing_config: dict 
             "ai_mode": ai_mode,
             "memory_turns": memory_turns,
             "booking_confirm_mode": booking_confirm_mode,
+            "ai_appointments_mutations": ai_mut,
             "secret_token_encrypted": existing_cfg.get("secret_token_encrypted")
             or encrypt_secret(secrets.token_urlsafe(32)),
             "public_webhook_id": existing_cfg.get("public_webhook_id") or secrets.token_urlsafe(24),
@@ -220,7 +242,7 @@ async def get_integration_by_provider(
     return r.scalar_one_or_none()
 
 
-def telegram_ai_settings_from_config(config: dict | None) -> tuple[str, int, str]:
+def telegram_ai_settings_from_config(config: dict | None) -> tuple[str, int, str, str]:
     cfg = dict(config or {})
     mode = str(cfg.get("ai_mode") or "agent_booking").strip().lower()
     if mode not in TELEGRAM_AI_MODES:
@@ -233,7 +255,8 @@ def telegram_ai_settings_from_config(config: dict | None) -> tuple[str, int, str
     confirm_mode = str(cfg.get("booking_confirm_mode") or "always_confirm").strip().lower()
     if confirm_mode != "always_confirm":
         confirm_mode = "always_confirm"
-    return mode, memory_turns, confirm_mode
+    ai_mut = normalize_ai_mutations_policy(str(cfg.get("ai_appointments_mutations") or "off"))
+    return mode, memory_turns, confirm_mode, ai_mut
 
 
 async def upsert_integration(
@@ -412,6 +435,32 @@ async def _resolve_tenant_by_phone_number_id(
     return None
 
 
+async def _whatsapp_access_token_for_phone_number_id(
+    db: AsyncSession, phone_number_id: str
+) -> str | None:
+    """Bearer token for WhatsApp Cloud media download (matches routing phone_number_id)."""
+    pid = (phone_number_id or "").strip()
+    if not pid:
+        return None
+    r = await db.execute(select(Integration).where(Integration.provider == "whatsapp"))
+    for row in r.scalars().all():
+        cfg = row.config or {}
+        if (cfg.get("phone_number_id") or "").strip() != pid:
+            continue
+        enc = cfg.get("access_token_encrypted")
+        if not enc:
+            continue
+        try:
+            return decrypt_secret(str(enc))
+        except Exception:
+            continue
+    if (settings.whatsapp_phone_number_id or "").strip() == pid:
+        tok = (settings.whatsapp_api_token or "").strip()
+        if tok:
+            return tok
+    return None
+
+
 async def _message_already_exists(
     db: AsyncSession, tenant_id: uuid.UUID, wa_message_id: str
 ) -> bool:
@@ -436,10 +485,31 @@ async def _process_inbound_message(
                          {"reason": "tenant_not_found", "phone_number_id": msg.phone_number_id})
         return {"ok": False, "error": "tenant_not_found"}
 
+    await apply_rls_tenant(db, tenant_id)
+
     if await _message_already_exists(db, tenant_id, msg.wa_message_id):
         return {"ok": True, "duplicate": True}
 
-    text = msg.text_body
+    text = (msg.text_body or "").strip() or None
+    if not text and msg.media_id and (settings.openai_api_key or "").strip():
+        wa_token = await _whatsapp_access_token_for_phone_number_id(db, msg.phone_number_id)
+        if wa_token:
+            try:
+                from app.modules.transcription.service import transcribe_audio
+
+                audio_bytes, dl_mime = await download_whatsapp_cloud_media(wa_token, msg.media_id)
+                fname = "whatsapp_audio.ogg"
+                mime = dl_mime or msg.media_mime_type
+                if mime and "mpeg" in mime.lower():
+                    fname = "whatsapp_audio.mp3"
+                elif mime and "wav" in mime.lower():
+                    fname = "whatsapp_audio.wav"
+                elif mime and ("mp4" in mime.lower() or "m4a" in mime.lower()):
+                    fname = "whatsapp_audio.m4a"
+                text = (await transcribe_audio(audio_bytes, fname, mime, None)).strip() or None
+            except Exception:
+                logger.exception("WhatsApp Cloud audio transcription failed id=%s", msg.wa_message_id)
+                text = None
     if not text:
         text = f"[{msg.message_type}]"
 
@@ -518,6 +588,8 @@ async def _process_status_update(
     if not tenant_id:
         return {"ok": False, "error": "tenant_not_found"}
 
+    await apply_rls_tenant(db, tenant_id)
+
     r = await db.execute(
         select(Message).where(
             Message.tenant_id == tenant_id,
@@ -580,6 +652,7 @@ async def handle_email_inbound(
         tenant_id = uuid.UUID(tenant_id_str)
     except ValueError:
         return {"ok": False, "error": "invalid email_inbound_tenant_id"}
+    await apply_rls_tenant(db, tenant_id)
     from_email = (from_email or "").strip()
     if not from_email:
         return {"ok": False, "error": "missing from_email"}
@@ -632,6 +705,26 @@ async def handle_telegram_inbound(
     inbound: TelegramInboundMessage,
     integration_job_id: uuid.UUID | None = None,
 ) -> dict:
+    await apply_rls_tenant(db, tenant_id)
+    text_body = (inbound.text or "").strip()
+    file_id = inbound.voice_file_id or inbound.audio_file_id
+    if not text_body and file_id and (settings.openai_api_key or "").strip():
+        integ = await get_integration_by_provider(db, tenant_id, "telegram")
+        cfg = integ.config if integ else None
+        bot_enc = (cfg or {}).get("bot_token_encrypted")
+        if bot_enc:
+            try:
+                from app.modules.transcription.service import transcribe_audio
+
+                bot_token = decrypt_secret(str(bot_enc))
+                raw, fname = await download_telegram_file_bytes(bot_token, file_id)
+                text_body = (await transcribe_audio(raw, fname, None, None)).strip()
+            except Exception:
+                logger.exception("Telegram voice/audio transcription failed event=%s", inbound.external_event_id)
+                text_body = ""
+    if not text_body:
+        text_body = "[voice]" if file_id else ""
+
     phone = inbound.from_user_id
     client = await get_client_by_phone(db, tenant_id, phone)
     if not client:
@@ -653,7 +746,7 @@ async def handle_telegram_inbound(
         db,
         tenant_id,
         conv.id,
-        MessageCreate(text=inbound.text),
+        MessageCreate(text=text_body),
         sender_type=MessageSenderType.CLIENT,
         sender_id=client.id,
     )
@@ -670,7 +763,7 @@ async def handle_telegram_inbound(
 
         celery_app.send_task(
             "app.workers.integration_inbound.run_inbound_ai_pipeline_job",
-            args=[str(integration_job_id), str(tenant_id), str(conv.id), inbound.text],
+            args=[str(integration_job_id), str(tenant_id), str(conv.id), text_body],
             queue="heavy_ai_jobs",
         )
     return {"ok": True, "conversation_id": str(conv.id), "message_id": str(msg.id)}

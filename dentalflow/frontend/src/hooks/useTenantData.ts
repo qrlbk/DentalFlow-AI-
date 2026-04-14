@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/stores/authStore";
 import {
   tenantApi,
@@ -18,7 +18,19 @@ export function useTenantMe() {
   return useQuery<TenantMeResponse>({
     queryKey: ["tenant", "me"],
     queryFn: () => tenantApi.me(token || ""),
-    enabled: !!token,
+    // Session may be cookie-only after refresh; tenantApi still sends credentials.
+    enabled: true,
+  });
+}
+
+export function usePatchTenantSettings() {
+  const token = useAuthStore((s) => s.accessToken);
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: { ai_appointments_mutations?: string }) => tenantApi.patchSettings(token || "", data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["tenant", "me"] });
+    },
   });
 }
 
@@ -27,7 +39,7 @@ export function useClinics() {
   return useQuery<ClinicResponse[]>({
     queryKey: ["tenant", "clinics"],
     queryFn: () => tenantApi.clinics(token || ""),
-    enabled: !!token,
+    enabled: true,
   });
 }
 
@@ -36,7 +48,7 @@ export function useBranches(clinicId?: string) {
   return useQuery<BranchResponse[]>({
     queryKey: ["tenant", "branches", clinicId],
     queryFn: () => tenantApi.branches(token || "", clinicId),
-    enabled: !!token,
+    enabled: true,
   });
 }
 
@@ -45,7 +57,7 @@ export function useDoctors() {
   return useQuery<DoctorResponse[]>({
     queryKey: ["tenant", "doctors"],
     queryFn: () => tenantApi.doctors(token || ""),
-    enabled: !!token,
+    enabled: true,
   });
 }
 
@@ -54,7 +66,7 @@ export function useServices() {
   return useQuery<ServiceResponse[]>({
     queryKey: ["tenant", "services"],
     queryFn: () => tenantApi.services(token || ""),
-    enabled: !!token,
+    enabled: true,
   });
 }
 
@@ -63,7 +75,7 @@ export function useScenarios() {
   return useQuery<ScenarioResponse[]>({
     queryKey: ["tenant", "scenarios"],
     queryFn: () => tenantApi.scenarios(token || ""),
-    enabled: !!token,
+    enabled: true,
   });
 }
 
@@ -82,7 +94,7 @@ export function useServiceAvailability(params?: {
   return useQuery<ServiceAvailabilityItem[]>({
     queryKey: ["tenant", "serviceAvailability", params],
     queryFn: () => tenantApi.serviceAvailability(token || "", params),
-    enabled: !!token,
+    enabled: true,
   });
 }
 
@@ -91,6 +103,6 @@ export function useWorkingHours(params?: { doctor_id?: string; branch_id?: strin
   return useQuery<WorkingHoursResponse[]>({
     queryKey: ["tenant", "workingHours", params],
     queryFn: () => tenantApi.workingHours(token || "", params),
-    enabled: !!token,
+    enabled: true,
   });
 }

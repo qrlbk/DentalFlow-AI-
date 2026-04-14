@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.modules.widget import service as widget_service
 from app.modules.widget.schemas import (
@@ -10,6 +11,7 @@ from app.modules.widget.schemas import (
     WidgetSendMessageRequest,
     WidgetSendMessageResponse,
     WidgetStatusResponse,
+    WidgetTranscribeResponse,
 )
 
 router = APIRouter()
@@ -37,6 +39,34 @@ async def widget_init_get(
     if not result:
         raise HTTPException(status_code=404, detail="Tenant not found")
     return WidgetInitResponse(**result)
+
+
+@router.post("/transcribe", response_model=WidgetTranscribeResponse)
+async def widget_transcribe(
+    db: AsyncSession = Depends(get_db),
+    session_token: str = Form(...),
+    language: str | None = Form(None),
+    audio: UploadFile = File(...),
+):
+    raw = await audio.read()
+    max_bytes = int(settings.transcription_max_bytes)
+    if len(raw) > max_bytes:
+        raise HTTPException(status_code=413, detail="Audio file too large")
+    filename = (audio.filename or "recording.webm").strip() or "recording.webm"
+    try:
+        text = await widget_service.widget_transcribe_audio(
+            db, session_token, raw, filename, audio.content_type, language
+        )
+    except ValueError as e:
+        msg = str(e)
+        if "openai_api_key" in msg:
+            raise HTTPException(status_code=503, detail="Transcription is not configured") from e
+        if "unsupported_audio_mime" in msg or "audio_too_large" in msg:
+            raise HTTPException(status_code=400, detail=msg) from e
+        raise HTTPException(status_code=502, detail=msg) from e
+    if text is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    return WidgetTranscribeResponse(text=text or "")
 
 
 @router.post("/messages", response_model=WidgetSendMessageResponse)
