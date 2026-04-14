@@ -26,7 +26,7 @@ celery[redis]==5.3.6
 httpx==0.26.0
 
 # Observability
-sentry-sdk[fastapi]==1.40.6
+sentry-sdk[fastapi]==2.58.0
 prometheus-client==0.20.0
 
 # Utils
